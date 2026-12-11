@@ -225,3 +225,31 @@ func TestSearchDecodesStrictJSON(t *testing.T) {
 		t.Fatalf("unexpected decode: %+v", body)
 	}
 }
+
+// TestDescribeBitrate 校验酷我 br 标识到码率/无损的映射，
+// 以及统一三档标识（无损→SQ、≥192K→HQ、其余不显示）。
+func TestDescribeBitrate(t *testing.T) {
+	cases := []struct {
+		br       string
+		bitrate  int
+		lossless bool
+		format   string
+		badge    string
+	}{
+		{"flac", 0, true, "flac", "SQ"},
+		{"2000kflac", 2000, true, "flac", "SQ"},
+		{"320kmp3", 320, false, "mp3", "HQ"},
+		{"128kmp3", 128, false, "mp3", ""},
+		{"unknown", 0, false, "", ""},
+	}
+	for _, c := range cases {
+		got := describeBitrate(c.br, music.QualityAuto)
+		if got.Bitrate != c.bitrate || got.Lossless != c.lossless || got.Format != c.format {
+			t.Fatalf("%s → %+v，期望 bitrate=%d lossless=%v format=%s",
+				c.br, got, c.bitrate, c.lossless, c.format)
+		}
+		if badge := got.Badge(); badge != c.badge {
+			t.Fatalf("%s 的界面标识应为 %q，实际 %q", c.br, c.badge, badge)
+		}
+	}
+}

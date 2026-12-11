@@ -178,3 +178,49 @@ func TestLiveLyricSearch(t *testing.T) {
 		t.Fatalf("candidate lyric missing timestamps")
 	}
 }
+
+// TestLiveAudioStreamTier 验证解析结果如实带出实际命中档位。
+// 未登录/非会员请求无损会拿到 104003，最终落到 OGG 或 MP3，
+// 界面必须显示降级后的真实档位而不是用户请求的 Auto。
+func TestLiveAudioStreamTier(t *testing.T) {
+	if os.Getenv("MUSIC_TUI_LIVE") != "1" {
+		t.Skip("set MUSIC_TUI_LIVE=1 to run live QQ Music API checks")
+	}
+	client := newAPIClient()
+	client.SetLogger(func(line string) { t.Log(line) })
+	store, err := config.NewCookieStore(filepath.Join(os.Getenv("HOME"), "Library", "Application Support", "music-tui", "cookies.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := store.Get("qq")
+	if cookie == "" {
+		t.Skip("no saved qq cookie")
+	}
+
+	songs, err := client.search(context.Background(), "陈粒", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, song := range songs {
+		if song.IsVIP {
+			continue
+		}
+		stream, err := client.audioStream(context.Background(), song, music.QualityAuto, cookie)
+		if err != nil {
+			continue
+		}
+		t.Logf("%s → tier=%s badge=%q bitrate=%d lossless=%v format=%s",
+			song.Title, stream.Tier, stream.Badge(), stream.Bitrate, stream.Lossless, stream.Format)
+		if stream.Lossless && stream.Badge() != "SQ" {
+			t.Fatalf("无损流应归入 SQ: %+v", stream)
+		}
+		if !stream.Lossless && stream.Bitrate == 0 {
+			t.Fatalf("有损流应带码率: %+v", stream)
+		}
+		if stream.Lossless && stream.Format != "flac" {
+			t.Fatalf("无损档位格式不符: %+v", stream)
+		}
+		return
+	}
+	t.Fatal("no free song could be resolved")
+}

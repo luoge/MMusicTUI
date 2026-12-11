@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -467,10 +468,59 @@ func buildEntries(song music.Song, candidates []fileCandidate) []vkeyEntry {
 	return entries
 }
 
-// audioURL 解析可播放地址。
+// describeFile 把 QQ 的文件名前缀翻译成码率与是否无损。
+// 前缀就是码率档位：F000/Q000/AI00 是 FLAC 无损，M800 是 320K MP3，
+// O801 是 OGG，M500 是 128K MP3，C400 是 m4a(AAC)。
+// 非会员请求无损时服务端会自然降到 MP3，这里如实反映实际拿到的档位，
+// 而不是回显用户请求的档位；界面的三档标识由 AudioStream.Badge 统一决定。
+func describeFile(filename string, requested music.Quality) *music.AudioStream {
+	stream := &music.AudioStream{Tier: requested, Format: strings.TrimPrefix(strings.ToLower(filepath.Ext(filename)), ".")}
+	if len(filename) < 4 {
+		return stream
+	}
+	switch filename[:4] {
+	case "Q000", "AI00":
+		// 臻品母带 / AI 母带：同样是 FLAC，QQ 客户端归入 SQ 档。
+		stream.Tier = music.QualityHiRes
+		stream.Lossless = true
+		stream.Format = "flac"
+	case "F000":
+		stream.Tier = music.QualityLossless
+		stream.Lossless = true
+		stream.Format = "flac"
+	case "M800":
+		stream.Tier = music.QualityHigh
+		stream.Bitrate = 320
+		stream.Format = "mp3"
+	case "O801":
+		stream.Tier = music.QualityHigh
+		stream.Bitrate = 192
+		stream.Format = "ogg"
+	case "M500":
+		stream.Tier = music.QualityStandard
+		stream.Bitrate = 128
+		stream.Format = "mp3"
+	case "C400":
+		stream.Tier = music.QualityStandard
+		stream.Bitrate = 96
+		stream.Format = "m4a"
+	}
+	return stream
+}
+
+// audioURL 解析可播放地址，供只需要 URL 的调用方使用。
+func (c *apiClient) audioURL(ctx context.Context, song music.Song, quality music.Quality, cookie string) (string, error) {
+	stream, err := c.audioStream(ctx, song, quality, cookie)
+	if err != nil {
+		return "", err
+	}
+	return stream.URL, nil
+}
+
+// audioStream 解析可播放地址，并把「实际拿到的文件前缀」翻译成音质标注。
 // 一次请求提交所有候选（品质降序 × songmid/media_mid），取第一个非空 purl。
 // 必须带上 Cookie，否则服务端按匿名处理，返回的 purl 里 uin 为空会被 CDN 拒绝。
-func (c *apiClient) audioURL(ctx context.Context, song music.Song, quality music.Quality, cookie string) (string, error) {
+func (c *apiClient) audioStream(ctx context.Context, song music.Song, quality music.Quality, cookie string) (*music.AudioStream, error) {
 	values := parseCookies(cookie)
 	uin := firstNonEmpty(values, "uin", "musicid", "uid")
 	if uin == "" {
@@ -481,7 +531,7 @@ func (c *apiClient) audioURL(ctx context.Context, song music.Song, quality music
 
 	entries := buildEntries(song, candidatesFor(quality))
 	if len(entries) == 0 {
-		return "", fmt.Errorf("qq song id is empty")
+		return nil, fmt.Errorf("qq song id is empty")
 	}
 
 	filenames := make([]string, 0, len(entries))
@@ -523,11 +573,11 @@ func (c *apiClient) audioURL(ctx context.Context, song music.Song, quality music
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cgiURL, strings.NewReader(string(body)))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "Mozilla/5.0")
@@ -539,15 +589,15 @@ func (c *apiClient) audioURL(ctx context.Context, song music.Song, quality music
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	raw, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("qq vkey http status %d", resp.StatusCode)
+		return nil, fmt.Errorf("qq vkey http status %d", resp.StatusCode)
 	}
 
 	var parsed struct {
@@ -566,11 +616,11 @@ func (c *apiClient) audioURL(ctx context.Context, song music.Song, quality music
 		} `json:"req_1"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", fmt.Errorf("decode qq vkey response: %w", err)
+		return nil, fmt.Errorf("decode qq vkey response: %w", err)
 	}
 	c.logf("vkey response code=%d ret=%d msg=%s infos=%d", parsed.Req1.Code, parsed.Req1.Data.RetCode, parsed.Req1.Data.Msg, len(parsed.Req1.Data.MidURLInfo))
 	if parsed.Req1.Code != 0 {
-		return "", fmt.Errorf("qq vkey api code %d: %s", parsed.Req1.Code, parsed.Req1.Data.Msg)
+		return nil, fmt.Errorf("qq vkey api code %d: %s", parsed.Req1.Code, parsed.Req1.Data.Msg)
 	}
 
 	needPay := false
@@ -591,20 +641,22 @@ func (c *apiClient) audioURL(ctx context.Context, song music.Song, quality music
 			url = "https://ws.stream.qqmusic.qq.com/" + strings.TrimPrefix(url, "/")
 		}
 		c.logf("vkey resolved tier=%d filename=%s", i, info.Filename)
-		return url, nil
+		stream := describeFile(info.Filename, quality)
+		stream.URL = url
+		return stream, nil
 	}
 
 	c.logf("vkey no purl for song=%s missing=%d/%d needPay=%v", song.Key(), missing, len(parsed.Req1.Data.MidURLInfo), needPay)
 	if needPay {
-		return "", music.ErrVIPRequired
+		return nil, music.ErrVIPRequired
 	}
 	if parsed.Req1.Data.RetCode != 0 {
-		return "", fmt.Errorf("qq vkey retcode %d: %s", parsed.Req1.Data.RetCode, parsed.Req1.Data.Msg)
+		return nil, fmt.Errorf("qq vkey retcode %d: %s", parsed.Req1.Data.RetCode, parsed.Req1.Data.Msg)
 	}
 	if missing == len(parsed.Req1.Data.MidURLInfo) {
-		return "", fmt.Errorf("该歌曲暂时没有可用的音频文件")
+		return nil, fmt.Errorf("该歌曲暂时没有可用的音频文件")
 	}
-	return "", fmt.Errorf("qq vkey 未找到可播放音频")
+	return nil, fmt.Errorf("qq vkey 未找到可播放音频")
 }
 
 // parseCookies 把 Cookie 字符串解析成键值表。

@@ -43,6 +43,44 @@ const (
 	QualityHiRes    Quality = "hires"
 )
 
+// AudioStream 描述一次实际解析到的音频流：地址 + 实际音质。
+// 各平台对音质的营销叫法差别很大（QQ 的 SQ/HQ、酷我的无损/Hi-Res），
+// 界面只呈现统一的三档（见 Badge），平台细节交给日志。
+type AudioStream struct {
+	URL      string  // 可播放地址
+	Tier     Quality // 实际拿到的档位（可能低于请求档位：非会员会自然降级）
+	Bitrate  int     // 平台声明的码率（kbps），0 表示未知
+	Lossless bool    // 是否无损（flac/wav/ape 等）
+	Format   string  // mp3 / flac / m4a / ogg / wav …
+}
+
+// HQBitrateThreshold 是「高码率」的下界（kbps）。
+// 192 是常见的分水岭：128/96 属于普通码率，192 及以上（含 OGG）算高码率。
+const HQBitrateThreshold = 192
+
+// Badge 返回统一的三档音质标识，全平台共用同一套措辞：
+//   - "SQ"：无损
+//   - "HQ"：高码率（≥ HQBitrateThreshold）
+//   - ""：普通码率，界面不显示
+func (a *AudioStream) Badge() string {
+	if a == nil {
+		return ""
+	}
+	if a.Lossless {
+		return "SQ"
+	}
+	if a.Bitrate >= HQBitrateThreshold {
+		return "HQ"
+	}
+	return ""
+}
+
+// StreamProvider 是可选能力：能报告「实际解析到什么音质」的平台实现它。
+// UI 通过类型断言调用，未实现的平台退回 AudioURL，只显示歌名不带音质。
+type StreamProvider interface {
+	AudioStream(ctx context.Context, song Song, quality Quality) (*AudioStream, error)
+}
+
 // Song 是队列、播放器与歌词面板共用的统一歌曲模型。
 type Song struct {
 	ID       string            // 平台内唯一 ID（QQ 是 songmid，酷我是 rid）

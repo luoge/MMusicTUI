@@ -313,3 +313,44 @@ func TestCheckWXLoginSuccessExchangesCookie(t *testing.T) {
 		}
 	}
 }
+
+// TestDescribeFileMapsPrefixToQuality 校验文件名前缀到码率/无损的映射。
+// 非会员请求无损时 QQ 会返回 M800/M500，必须如实反映降级后的真实档位，
+// 再用统一的 Badge 收敛成 SQ / HQ / 不显示三档。
+func TestDescribeFileMapsPrefixToQuality(t *testing.T) {
+	cases := []struct {
+		filename string
+		bitrate  int
+		lossless bool
+		format   string
+		tier     music.Quality
+		badge    string
+	}{
+		{"F0000021abc.flac", 0, true, "flac", music.QualityLossless, "SQ"},
+		{"Q0000021abc.flac", 0, true, "flac", music.QualityHiRes, "SQ"},
+		{"M8000021abc.mp3", 320, false, "mp3", music.QualityHigh, "HQ"},
+		{"O8010021abc.ogg", 192, false, "ogg", music.QualityHigh, "HQ"},
+		{"M5000021abc.mp3", 128, false, "mp3", music.QualityStandard, ""},
+		{"C4000021abc.m4a", 96, false, "m4a", music.QualityStandard, ""},
+	}
+	for _, c := range cases {
+		got := describeFile(c.filename, music.QualityAuto)
+		if got.Bitrate != c.bitrate || got.Lossless != c.lossless ||
+			got.Format != c.format || got.Tier != c.tier {
+			t.Fatalf("%s → %+v，期望 bitrate=%d lossless=%v format=%s tier=%s",
+				c.filename, got, c.bitrate, c.lossless, c.format, c.tier)
+		}
+		if badge := got.Badge(); badge != c.badge {
+			t.Fatalf("%s 的界面标识应为 %q，实际 %q", c.filename, c.badge, badge)
+		}
+	}
+
+	// 未知前缀不应该编造码率，只保留扩展名与请求档位。
+	got := describeFile("XXXX0021abc.mp3", music.QualityHigh)
+	if got.Bitrate != 0 || got.Tier != music.QualityHigh || got.Format != "mp3" {
+		t.Fatalf("未知前缀处理不当: %+v", got)
+	}
+	if got.Badge() != "" {
+		t.Fatalf("未知码率应归入普通档，实际 %q", got.Badge())
+	}
+}

@@ -81,12 +81,17 @@ type Model struct {
 	current  *music.Song   // 正在播放/选中的曲目
 	lyrics   *music.Lyrics // 当前曲目的歌词
 	lyricErr string        // 歌词加载失败原因
-	playing  bool          // 是否正在播放（用于切换暂停图标与 tick 频率）
-	position time.Duration // 播放位置
-	duration time.Duration // 总时长
-	volume   int           // 音量 0~100
-	shuffle  bool          // 随机播放开关
-	status   string        // 底栏那行状态提示
+
+	// —— 当前音频音质 ——
+	stream       *music.AudioStream // 平台解析出的音质信息（可能为 nil）
+	streamKbps   int                // mpv 实测码率，补充平台未声明的部分
+	streamProbed string             // 已经实测过的曲目 key，避免重复查询
+	playing      bool               // 是否正在播放（用于切换暂停图标与 tick 频率）
+	position     time.Duration      // 播放位置
+	duration     time.Duration      // 总时长
+	volume       int                // 音量 0~100
+	shuffle      bool               // 随机播放开关
+	status       string             // 底栏那行状态提示
 
 	// —— 封面 ——
 	coverArt     []string // 已渲染好的 ANSI 封面行
@@ -156,10 +161,10 @@ type lyricsMsg struct {
 
 // audioMsg 携带音频地址解析结果（key 用于丢弃过期的响应）。
 type audioMsg struct {
-	key     string
-	url     string
-	quality string
-	err     error
+	key    string
+	url    string
+	stream *music.AudioStream // 平台解析出的音质，未实现 StreamProvider 时为 nil
+	err    error
 }
 
 // loginCreatedMsg 携带扫码会话创建结果。
@@ -371,6 +376,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.coverArt = nil
 		m.coverData = nil
 		m.waveFrames = nil
+		m.stream = nil
+		m.streamKbps = 0
+		m.streamProbed = ""
 		m.position = 0
 		m.duration = 0
 		m.markQueueDirty()
@@ -392,6 +400,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// 队列写入做去抖：每 4 个 tick 落盘一次，避免长按 j/k 时反复写磁盘。
 		if m.queueDirty && m.ticks%4 == 0 {
 			m.flushQueue()
+		}
+		// 平台没声明码率的（本地文件、酷我旧接口）用 mpv 实测补全。
+		// 每 4 个 tick 试一次，拿到就停，避免每帧都查 IPC。
+		if m.player != nil && m.currentLoaded && m.current != nil &&
+			m.streamProbed != m.current.Key() && m.ticks%4 == 0 {
+			if kbps, _, ok := m.player.AudioInfo(); ok {
+				m.streamKbps = kbps
+				m.streamProbed = m.current.Key()
+			}
 		}
 		// 微信扫码状态是长轮询（约 15 秒才返回）。同一时刻只允许一个请求在途，
 		// 否则旧的「等待扫码」响应会覆盖新的「登录成功」响应。
@@ -515,11 +532,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.currentLoaded = true
+		m.stream = msg.stream
+		m.streamKbps = 0
+		m.streamProbed = ""
 		_ = m.player.SetVolume(m.volume)
 		if !m.playing {
 			_ = m.player.SetPause(true)
 		}
-		m.status = fmt.Sprintf("正在播放 · %s", msg.quality)
+		// if badge := m.qualityBadge(); badge != "" {
+		// 	m.status = "正在播放 · " + badge
+		// } else {
+		// 	m.status = "正在播放"
+		// }
+		m.status = "正在播放"
 		if m.current != nil && m.waveFor != m.current.Key() {
 			return m, m.waveCmd(*m.current, msg.url)
 		}
@@ -1253,6 +1278,9 @@ func (m *Model) switchSource(src music.Source) error {
 	m.coverArtSize = [2]int{}
 	m.waveFrames = nil
 	m.waveFor = ""
+	m.stream = nil
+	m.streamKbps = 0
+	m.streamProbed = ""
 	m.searchResults = nil
 	m.searchOpen = false
 	m.lyricSearchResults = nil
@@ -1459,6 +1487,20 @@ func (m *Model) viewQueue(width, height int) string {
 	return ui.PanelStyle.Width(width).Height(height).Render(ui.PanelPadStyle.Width(width).Render(sb.String()))
 }
 
+// qualityBadge 返回歌名旁的三档音质标识：SQ（无损）、HQ（高码率）、空（普通）。
+// 无损由容器/平台声明决定；码率优先用平台声明，平台没给或与 mpv 实测
+// 明显不符（差 32K 以上）时以实测为准。
+func (m *Model) qualityBadge() string {
+	if m.stream == nil {
+		return ""
+	}
+	effective := *m.stream
+	if m.streamKbps > 0 && (effective.Bitrate == 0 || absInt(effective.Bitrate-m.streamKbps) > 32) {
+		effective.Bitrate = m.streamKbps
+	}
+	return effective.Badge()
+}
+
 // viewNowPlaying 渲染右侧播放面板，自上而下四块：
 //  1. 封面 + 歌名/歌手/专辑/时长；
 //  2. 分隔线；
@@ -1496,9 +1538,25 @@ func (m *Model) viewNowPlaying(width, height int) string {
 		} else {
 			meta += "  ·  歌词匹配中"
 		}
+		// 歌名右侧留出 3 列空隙再放音质标签；空间不够就整块省掉，
+		// 宁可少一个标签也不能把歌名挤掉。
+		const badgeGap = 3
+		badge := m.qualityBadge()
+		titleWidth := infoWidth
+		if badge != "" {
+			if reserve := lipgloss.Width(badge) + badgeGap; infoWidth >= reserve+8 {
+				titleWidth = infoWidth - reserve
+			} else {
+				badge = ""
+			}
+		}
+		titleLine := ui.TitleStyle.Render(ui.Truncate(m.current.Title, titleWidth))
+		if badge != "" {
+			titleLine += strings.Repeat(" ", badgeGap) + ui.AccentStyle.Render(badge)
+		}
 		// 四行文字之间各插一个空行，总高度 7 行，与 14×7 的封面块等高对齐。
 		info := strings.Join([]string{
-			ui.TitleStyle.Render(ui.Truncate(m.current.Title, infoWidth)),
+			titleLine,
 			"",
 			ui.PurpleStyle.Render(ui.Truncate(m.current.Artist, infoWidth)),
 			"",
@@ -2069,6 +2127,9 @@ func (m *Model) playSong(song music.Song) tea.Cmd {
 	m.coverArtSize = [2]int{}
 	m.waveFrames = nil
 	m.lyricScroll = 0
+	m.stream = nil
+	m.streamKbps = 0
+	m.streamProbed = ""
 	m.position = 0
 	m.duration = song.Duration
 	m.playing = true
@@ -2115,12 +2176,22 @@ func (m *Model) persistLyric(lyrics *music.Lyrics, manual bool) {
 }
 
 // audioCmd 异步解析音频地址，结果通过 audioMsg 回到 Update。
+// 支持 StreamProvider 的平台会顺带报出实际音质档位（非会员会自然降级），
+// 其余平台退回 AudioURL，界面只显示歌名。
 func (m *Model) audioCmd(song music.Song) tea.Cmd {
 	key := song.Key()
+	provider := m.provider
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		url, err := m.provider.AudioURL(ctx, song, music.QualityAuto)
+		if sp, ok := provider.(music.StreamProvider); ok {
+			stream, err := sp.AudioStream(ctx, song, music.QualityAuto)
+			if err != nil {
+				return audioMsg{key: key, err: err}
+			}
+			return audioMsg{key: key, url: stream.URL, stream: stream}
+		}
+		url, err := provider.AudioURL(ctx, song, music.QualityAuto)
 		return audioMsg{key: key, url: url, err: err}
 	}
 }
@@ -2432,4 +2503,12 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// absInt 返回整数的绝对值（用于比较声明码率与实测码率的差值）。
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }

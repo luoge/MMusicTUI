@@ -234,16 +234,25 @@ type audioResponse struct {
 	Msg  string `json:"msg"`
 }
 
-// AudioURL 解析播放地址。
+// AudioURL 解析播放地址，供只需要 URL 的调用方使用。
+func (p *Provider) AudioURL(ctx context.Context, song music.Song, quality music.Quality) (string, error) {
+	stream, err := p.AudioStream(ctx, song, quality)
+	if err != nil {
+		return "", err
+	}
+	return stream.URL, nil
+}
+
+// AudioStream 解析播放地址，并报告实际命中的码率档位。
 // 必须优先用 mobi 的签名接口：convert_url3 对版权歌只返回 11 秒的
 // 「请安装手机客户端」提示音，因此这里还会用返回时长做校验。
-func (p *Provider) AudioURL(ctx context.Context, song music.Song, quality music.Quality) (string, error) {
+func (p *Provider) AudioStream(ctx context.Context, song music.Song, quality music.Quality) (*music.AudioStream, error) {
 	rid := strings.TrimSpace(song.Extra["rid"])
 	if rid == "" {
 		rid = song.ID
 	}
 	if rid == "" {
-		return "", fmt.Errorf("kuwo song id is empty")
+		return nil, fmt.Errorf("kuwo song id is empty")
 	}
 
 	sawClip := false
@@ -263,21 +272,51 @@ func (p *Provider) AudioURL(ctx context.Context, song music.Song, quality music.
 			continue
 		}
 		p.logf("kuwo audio rid=%s br=%s duration=%ds ok", rid, br, seconds)
-		return url, nil
+		stream := describeBitrate(br, quality)
+		stream.URL = url
+		return stream, nil
 	}
 
 	// 如果每一档拿到的都是提示音，兜底接口也只可能返回同一段录音，
 	// 所以这里直接报版权受限，而不是把提示音播给用户。
 	if sawClip {
-		return "", fmt.Errorf("该歌曲在酷我仅提供移动端提示音，换一首或换平台试试")
+		return nil, fmt.Errorf("该歌曲在酷我仅提供移动端提示音，换一首或换平台试试")
 	}
 
 	// 兜底：仅在签名接口整体不可用时才走旧接口。
 	if url, err := p.unsignedURL(ctx, rid); err == nil && url != "" {
 		p.logf("kuwo audio rid=%s fell back to convert_url3", rid)
-		return url, nil
+		// 旧接口不说码率，只回落到请求档位，具体质量交给播放器实测。
+		return &music.AudioStream{URL: url, Tier: quality}, nil
 	}
-	return "", fmt.Errorf("酷我没有返回可播放地址")
+	return nil, fmt.Errorf("酷我没有返回可播放地址")
+}
+
+// describeBitrate 把酷我的 br 标识翻译成码率与是否无损。
+// 2000k/普通 flac 都是无损，320k/128k 是对应码率的有损流；
+// 界面只呈现 SQ/HQ/不显示三档，这里不保留平台的营销名称。
+func describeBitrate(br string, requested music.Quality) *music.AudioStream {
+	stream := &music.AudioStream{Tier: requested}
+	switch br {
+	case "2000kflac":
+		stream.Tier = music.QualityHiRes
+		stream.Bitrate = 2000
+		stream.Lossless = true
+		stream.Format = "flac"
+	case "flac":
+		stream.Tier = music.QualityLossless
+		stream.Lossless = true
+		stream.Format = "flac"
+	case "320kmp3":
+		stream.Tier = music.QualityHigh
+		stream.Bitrate = 320
+		stream.Format = "mp3"
+	case "128kmp3":
+		stream.Tier = music.QualityStandard
+		stream.Bitrate = 128
+		stream.Format = "mp3"
+	}
+	return stream
 }
 
 // signedURL 请求 mobi 签名接口，返回真实 CDN 地址与该资源的实际时长。

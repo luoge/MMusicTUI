@@ -144,6 +144,11 @@ func (p *Provider) AudioURL(ctx context.Context, song music.Song, quality music.
 	return p.api.audioURL(ctx, song, quality, p.store.Get("qq"))
 }
 
+// AudioStream 解析播放地址，并报告实际拿到的音质档位（非会员会被降级）。
+func (p *Provider) AudioStream(ctx context.Context, song music.Song, quality music.Quality) (*music.AudioStream, error) {
+	return p.api.audioStream(ctx, song, quality, p.store.Get("qq"))
+}
+
 // IsLoggedIn 通过 Cookie 里是否存在音乐 key 判断登录态。
 func (p *Provider) IsLoggedIn(ctx context.Context) (bool, error) {
 	cookie := p.store.Get("qq")

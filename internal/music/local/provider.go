@@ -117,14 +117,32 @@ func (p *Provider) Search(ctx context.Context, query string, typ music.SearchTyp
 
 // AudioURL 对本地文件直接返回绝对路径，mpv 可以直接播放。
 func (p *Provider) AudioURL(ctx context.Context, song music.Song, quality music.Quality) (string, error) {
+	stream, err := p.AudioStream(ctx, song, quality)
+	if err != nil {
+		return "", err
+	}
+	return stream.URL, nil
+}
+
+// AudioStream 返回本地文件路径，并按扩展名判断是否无损。
+// 本地文件没有「平台声明码率」，码率由播放器解码时实测后补上。
+func (p *Provider) AudioStream(ctx context.Context, song music.Song, quality music.Quality) (*music.AudioStream, error) {
 	path := strings.TrimSpace(song.Extra["path"])
 	if path == "" {
-		return "", fmt.Errorf("本地曲目缺少文件路径")
+		return nil, fmt.Errorf("本地曲目缺少文件路径")
 	}
 	if _, err := os.Stat(path); err != nil {
-		return "", fmt.Errorf("文件不可读: %w", err)
+		return nil, fmt.Errorf("文件不可读: %w", err)
 	}
-	return path, nil
+	format := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+	stream := &music.AudioStream{URL: path, Tier: quality, Format: format}
+	switch format {
+	case "flac", "ape", "wav", "aiff", "aif", "alac", "wv":
+		// 无损容器：格式本身已经说明问题，不必等播放器实测。
+		stream.Tier = music.QualityLossless
+		stream.Lossless = true
+	}
+	return stream, nil
 }
 
 // Lyrics 按优先级取歌词：

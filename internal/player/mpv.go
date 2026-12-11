@@ -252,6 +252,24 @@ func (p *Player) Position() (float64, float64) {
 	return pos, dur
 }
 
+// AudioInfo 返回 mpv 实测的音频码率（kbps）与编码名。
+// 平台自己的音质标注只是「文件前缀」的推断，而这里读的是解码器看到的
+// 真实流信息，可以补全本地文件或老接口没声明码率的情况。
+// 尚未完成 demux 时返回 ok=false，调用方稍后重试即可。
+func (p *Player) AudioInfo() (int, string, bool) {
+	rate, err := p.asFloat(p.request("get_property", "audio-bitrate"))
+	if err != nil || rate <= 0 {
+		return 0, "", false
+	}
+	codec := ""
+	if v, err := p.request("get_property", "audio-codec-name"); err == nil {
+		if name, ok := v.(string); ok {
+			codec = name
+		}
+	}
+	return int(rate/1000 + 0.5), codec, true
+}
+
 // Paused 返回当前是否处于暂停状态。
 func (p *Player) Paused() bool {
 	v, err := p.asBool(p.request("get_property", "pause"))

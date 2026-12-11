@@ -1147,3 +1147,92 @@ func newTestLogger(t *testing.T, dir string) *debug.Logger {
 	}
 	return logger
 }
+
+// TestQualityBadgeHasThreeLevels 校验三档界定：
+// 无损 → SQ；≥192kbps → HQ；更低 → 不显示。
+// 码率优先取平台声明，平台没给或与 mpv 实测明显不符（>32K）时用实测。
+func TestQualityBadgeHasThreeLevels(t *testing.T) {
+	m, _ := newQueueModel(t, "小半")
+	m.current = &m.queue[0]
+
+	if got := m.qualityBadge(); got != "" {
+		t.Fatalf("没有音质信息时不应显示标签，实际 %q", got)
+	}
+
+	// 无损优先于码率：FLAC 实测可能只有 900K，仍然必须是 SQ。
+	m.stream = &music.AudioStream{Lossless: true, Format: "flac"}
+	m.streamKbps = 900
+	if got := m.qualityBadge(); got != "SQ" {
+		t.Fatalf("无损应为 SQ，实际 %q", got)
+	}
+
+	// 320K 有损 → HQ。
+	m.stream = &music.AudioStream{Bitrate: 320, Format: "mp3"}
+	if got := m.qualityBadge(); got != "HQ" {
+		t.Fatalf("320K 应为 HQ，实际 %q", got)
+	}
+
+	// 192K 是 HQ 的下界（QQ 的 OGG 档）。
+	m.stream = &music.AudioStream{Bitrate: 192, Format: "ogg"}
+	if got := m.qualityBadge(); got != "HQ" {
+		t.Fatalf("192K 应为 HQ，实际 %q", got)
+	}
+
+	// 128K / 96K 属于普通码率，不显示。
+	for _, kbps := range []int{128, 96} {
+		m.streamKbps = 0
+		m.stream = &music.AudioStream{Bitrate: kbps, Format: "mp3"}
+		if got := m.qualityBadge(); got != "" {
+			t.Fatalf("%dK 属于普通码率，不应显示，实际 %q", kbps, got)
+		}
+	}
+
+	// 平台没声明码率（本地文件）：用 mpv 实测值判定。
+	m.stream = &music.AudioStream{Format: "mp3"}
+	m.streamKbps = 320
+	if got := m.qualityBadge(); got != "HQ" {
+		t.Fatalf("实测 320K 应为 HQ，实际 %q", got)
+	}
+	m.streamKbps = 128
+	if got := m.qualityBadge(); got != "" {
+		t.Fatalf("实测 128K 不应显示，实际 %q", got)
+	}
+
+	// 声明与实测接近时沿用声明（避免抖动）。
+	m.stream = &music.AudioStream{Bitrate: 320, Format: "mp3"}
+	m.streamKbps = 317
+	if got := m.qualityBadge(); got != "HQ" {
+		t.Fatalf("接近实测应沿用声明，实际 %q", got)
+	}
+
+	// 实测明显低于声明：说明拿到的不是高码率文件，应降级为不显示。
+	m.streamKbps = 110
+	if got := m.qualityBadge(); got != "" {
+		t.Fatalf("实测 110K 不应显示为高码率，实际 %q", got)
+	}
+}
+
+// TestNowPlayingBadgeSitsBesideTitle 校验标签出现在歌名右侧、留出空隙、用绿色。
+func TestNowPlayingBadgeSitsBesideTitle(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.TrueColor)
+	m, _ := newQueueModel(t, "小半")
+	m.current = &m.queue[0]
+	m.stream = &music.AudioStream{Tier: music.QualityLossless, Lossless: true, Format: "flac"}
+
+	out := m.viewNowPlaying(70, 40)
+	plain := ansiPattern.ReplaceAllString(out, "")
+	if !strings.Contains(plain, "小半   SQ") {
+		t.Fatalf("歌名与音质标签之间应留 3 列空隙：\n%s", plain)
+	}
+	if code := styleRGB(ui.AccentStyle); code == "" || !strings.Contains(out, code) {
+		t.Fatalf("音质标签应使用绿色强调样式（%s）", code)
+	}
+
+	// 面板极窄时宁可不显示标签，也不能让标签把歌名挤出去或撑破行宽。
+	narrow := ansiPattern.ReplaceAllString(m.viewNowPlaying(40, 40), "")
+	for _, line := range strings.Split(narrow, "\n") {
+		if got, limit := lipgloss.Width(line), 40; got > limit {
+			t.Fatalf("面板宽度溢出（%d > %d）：%q", got, limit, line)
+		}
+	}
+}

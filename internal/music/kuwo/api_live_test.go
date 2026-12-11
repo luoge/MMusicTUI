@@ -134,3 +134,27 @@ func TestLiveKuwoFullTrack(t *testing.T) {
 		t.Fatalf("got a %.1fs clip, expected a full track", seconds)
 	}
 }
+
+// TestLiveKuwoAudioStream 校验解析结果同时带出音质档位与码率。
+func TestLiveKuwoAudioStream(t *testing.T) {
+	p := liveProvider(t)
+	songs, err := p.Search(context.Background(), "十年 陈奕迅", music.SearchSongs, 5)
+	if err != nil || len(songs) == 0 {
+		t.Fatalf("search: %v", err)
+	}
+	stream, err := p.AudioStream(context.Background(), songs[0], music.QualityAuto)
+	if err != nil {
+		t.Fatalf("audio stream: %v", err)
+	}
+	t.Logf("tier=%s badge=%q bitrate=%d lossless=%v format=%s",
+		stream.Tier, stream.Badge(), stream.Bitrate, stream.Lossless, stream.Format)
+	if stream.Bitrate == 0 && !stream.Lossless {
+		t.Fatalf("有损流应带码率: %+v", stream)
+	}
+	if stream.Badge() == "" {
+		t.Fatalf("320K 流应归入 HQ: %+v", stream)
+	}
+	if !strings.HasPrefix(stream.URL, "http") {
+		t.Fatalf("地址不合法: %q", stream.URL)
+	}
+}
