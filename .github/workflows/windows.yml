@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Build & test on Windows
@@ -30,12 +33,17 @@ jobs:
       # shim，PATH 里找不到可执行文件，所以直接从官方 Windows 构建解压。
       - name: Install mpv and ffmpeg
         shell: pwsh
+        env:
+          # 匿名调用 api.github.com 只有 60 次/小时，runner 是共享出口 IP，
+          # 很容易被限流；用仓库 token 走认证配额。
+          GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = "Stop"
 
           choco install ffmpeg -y --no-progress
 
           $headers = @{ "User-Agent" = "music-tui-ci"; Accept = "application/vnd.github+json" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
           $release = Invoke-RestMethod `
             -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" `
             -Headers $headers
