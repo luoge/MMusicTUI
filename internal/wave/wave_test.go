@@ -83,3 +83,28 @@ func TestEncodeDecodeRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// TestBars2 校验两行波形的高度映射：静音两行皆空，满幅两行都是 █。
+func TestBars2(t *testing.T) {
+	rows := Bars2([]float64{0, 0.25, 0.5, 0.75, 1}, 5)
+	if len(rows) != 2 {
+		t.Fatalf("期望两行，实际 %d", len(rows))
+	}
+	for i := range rows {
+		if len(rows[i]) != 5 {
+			t.Fatalf("第 %d 行宽度为 %d，期望 5", i, len(rows[i]))
+		}
+	}
+	if rows[0][0] != ' ' || rows[1][0] != ' ' {
+		t.Fatalf("静音列应为空，实际 %q / %q", rows[0][0], rows[1][0])
+	}
+	if rows[1][4] != '█' || rows[0][4] != '█' {
+		t.Fatalf("满幅列两行都应是 █，实际 %q / %q", rows[0][4], rows[1][4])
+	}
+	if rows[0][2] != ' ' {
+		t.Fatalf("半幅时上行应为空，实际 %q", rows[0][2])
+	}
+	if rows[1][2] != '█' {
+		t.Fatalf("半幅时下行应满格，实际 %q", rows[1][2])
+	}
+}

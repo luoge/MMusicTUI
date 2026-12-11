@@ -823,8 +823,8 @@ func TestCoverRendersWithinPanel(t *testing.T) {
 	m, _ := newQueueModel(t, "十年")
 	m.current = &m.queue[0]
 	m.width, m.height = 110, 40
-	m.coverArt = cover.Placeholder(14, 7)
-	m.coverArtSize = [2]int{14, 7}
+	m.coverArt = cover.Placeholder(20, 10)
+	m.coverArtSize = [2]int{20, 10}
 	m.focus = focusQueue
 
 	out := m.View()
@@ -843,17 +843,17 @@ func TestRenderCoverUsesPanelSize(t *testing.T) {
 	m.coverData = mustPNG(t)
 	m.height = 40
 	m.renderCover()
-	if len(m.coverArt) != 7 {
-		t.Fatalf("cover block should be 7 rows, got %d", len(m.coverArt))
+	if len(m.coverArt) != 10 {
+		t.Fatalf("cover block should be 10 rows, got %d", len(m.coverArt))
 	}
-	if m.coverArtSize != [2]int{14, 7} {
+	if m.coverArtSize != [2]int{20, 10} {
 		t.Fatalf("unexpected cover size: %v", m.coverArtSize)
 	}
 
 	m.height = 28
 	m.renderCover()
-	if m.coverArtSize != [2]int{14, 7} {
-		t.Fatalf("cover keeps a fixed 14x7 grid: %v", m.coverArtSize)
+	if m.coverArtSize != [2]int{20, 10} {
+		t.Fatalf("cover keeps a fixed 20x10 grid: %v", m.coverArtSize)
 	}
 }
 
@@ -881,8 +881,8 @@ func TestFramesStayStableWhileNavigating(t *testing.T) {
 	m.current = &m.queue[0]
 	m.focus = focusQueue
 	m.width, m.height = 110, 40
-	m.coverArt = cover.Placeholder(14, 7)
-	m.coverArtSize = [2]int{14, 7}
+	m.coverArt = cover.Placeholder(20, 10)
+	m.coverArtSize = [2]int{20, 10}
 
 	frames := []string{m.View()}
 	for i := 0; i < 3; i++ {
@@ -1234,5 +1234,18 @@ func TestNowPlayingBadgeSitsBesideTitle(t *testing.T) {
 		if got, limit := lipgloss.Width(line), 40; got > limit {
 			t.Fatalf("面板宽度溢出（%d > %d）：%q", got, limit, line)
 		}
+	}
+}
+
+// TestCoverSizeKittyMode 校验真图片模式缩到 80%：
+// 占位符占满字符格，比半块视觉更大，所以网格要小一档。
+func TestCoverSizeKittyMode(t *testing.T) {
+	m, _ := newQueueModel(t, "小半")
+	if cols, rows := m.coverSize(); cols != 20 || rows != 10 {
+		t.Fatalf("半块模式应为 20x10，实际 %dx%d", cols, rows)
+	}
+	m.kittyEnabled = true
+	if cols, rows := m.coverSize(); cols != 16 || rows != 8 {
+		t.Fatalf("kitty 模式应为 16x8，实际 %dx%d", cols, rows)
 	}
 }

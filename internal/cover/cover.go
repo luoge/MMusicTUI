@@ -42,9 +42,9 @@ func Decode(data []byte, cellsW, cellsH int) (*Art, error) {
 	return Scale(img, cellsW, cellsH), nil
 }
 
-// Scale 用盒式滤波把图片缩放到目标像素尺寸。
+// Scale 用 Lanczos3 重采样把图片缩放到目标像素尺寸。
 // 平均在线性光空间完成（sRGB→linear→平均→sRGB），避免缩略图整体发暗；
-// 结束后再做一次轻度锐化，弥补降采样丢掉的边缘。
+// Lanczos 的负旁瓣能保住边缘，再补一次轻度 unsharp 找回大比例降采样丢掉的细节。
 func Scale(img image.Image, cellsW, cellsH int) *Art {
 	pixelH := cellsH * 2
 	bounds := img.Bounds()
@@ -54,51 +54,82 @@ func Scale(img image.Image, cellsW, cellsH int) *Art {
 	}
 
 	out := &Art{Width: cellsW, Height: pixelH, RGB: make([]byte, cellsW*pixelH*3)}
+	scaleX := float64(srcW) / float64(cellsW)
+	scaleY := float64(srcH) / float64(pixelH)
+	// 500px 的图缩到 20px 时原始半径会到 75px，卷积性价比太低；
+	// 限到源尺寸的一半，视觉上没差别。
+	supportX := math.Min(3*scaleX, float64(srcW)/2)
+	supportY := math.Min(3*scaleY, float64(srcH)/2)
+
 	for y := 0; y < pixelH; y++ {
-		y0 := bounds.Min.Y + y*srcH/pixelH
-		y1 := bounds.Min.Y + (y+1)*srcH/pixelH
-		if y1 <= y0 {
-			y1 = y0 + 1
-		}
+		centerY := (float64(y) + 0.5) * scaleY
+		y0 := clampInt(int(centerY-supportY), 0, srcH)
+		y1 := clampInt(int(centerY+supportY)+1, 0, srcH)
 		for x := 0; x < cellsW; x++ {
-			x0 := bounds.Min.X + x*srcW/cellsW
-			x1 := bounds.Min.X + (x+1)*srcW/cellsW
-			if x1 <= x0 {
-				x1 = x0 + 1
-			}
-			var sumR, sumG, sumB, count float64
+			centerX := (float64(x) + 0.5) * scaleX
+			x0 := clampInt(int(centerX-supportX), 0, srcW)
+			x1 := clampInt(int(centerX+supportX)+1, 0, srcW)
+
+			var sumR, sumG, sumB, sumW float64
 			for sy := y0; sy < y1; sy++ {
+				wy := lanczos3((float64(sy) + 0.5 - centerY) / scaleY)
+				if wy == 0 {
+					continue
+				}
 				for sx := x0; sx < x1; sx++ {
-					r, g, b, a := img.At(sx, sy).RGBA()
+					wx := lanczos3((float64(sx) + 0.5 - centerX) / scaleX)
+					w := wx * wy
+					if w == 0 {
+						continue
+					}
+					r, g, b, a := img.At(bounds.Min.X+sx, bounds.Min.Y+sy).RGBA()
 					af := float64(a) / 65535
-					// 先按 alpha 合成到终端底色上，再在线性光空间做平均，
-					// 这样缩略图不会因为平均而整体发暗。
-					lr := srgbToLinear[uint8(r>>8)]*af + srgbToLinear[panelRGB[0]]*(1-af)
-					lg := srgbToLinear[uint8(g>>8)]*af + srgbToLinear[panelRGB[1]]*(1-af)
-					lb := srgbToLinear[uint8(b>>8)]*af + srgbToLinear[panelRGB[2]]*(1-af)
-					sumR += lr
-					sumG += lg
-					sumB += lb
-					count++
+					// 先按 alpha 合成到终端底色，再在线性光空间加权。
+					sumR += w * (srgbToLinear[uint8(r>>8)]*af + srgbToLinear[panelRGB[0]]*(1-af))
+					sumG += w * (srgbToLinear[uint8(g>>8)]*af + srgbToLinear[panelRGB[1]]*(1-af))
+					sumB += w * (srgbToLinear[uint8(b>>8)]*af + srgbToLinear[panelRGB[2]]*(1-af))
+					sumW += w
 				}
 			}
-			if count == 0 {
+			if sumW == 0 {
 				continue
 			}
 			i := (y*cellsW + x) * 3
-			out.RGB[i] = linearToSRGB(sumR / count)
-			out.RGB[i+1] = linearToSRGB(sumG / count)
-			out.RGB[i+2] = linearToSRGB(sumB / count)
+			out.RGB[i] = linearToSRGB(sumR / sumW)
+			out.RGB[i+1] = linearToSRGB(sumG / sumW)
+			out.RGB[i+2] = linearToSRGB(sumB / sumW)
 		}
 	}
 	sharpen(out)
 	return out
 }
 
-// sharpen 是 3×3 的 unsharp mask：把像素与邻域均值的差放大一点，
-// 让 28×28 这种极小尺寸的封面仍能看清轮廓，而不是糊成色块。
+// lanczos3 是三旁瓣 sinc 窗，x 以源像素为单位。
+func lanczos3(x float64) float64 {
+	if x == 0 {
+		return 1
+	}
+	if x <= -3 || x >= 3 {
+		return 0
+	}
+	p := math.Pi * x
+	return 3 * math.Sin(p) * math.Sin(p/3) / (p * p)
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
+
+// sharpen 是 3×3 的 unsharp mask。Lanczos 本身已经补回不少边缘，
+// 这里强度比纯盒式降采样时低一档，避免小图上出现光晕。
 func sharpen(art *Art) {
-	const amount = 0.55
+	const amount = 0.35
 	src := make([]byte, len(art.RGB))
 	copy(src, art.RGB)
 	w, h := art.Width, art.Height

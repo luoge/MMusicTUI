@@ -165,6 +165,54 @@ func Bars(peaks []float64, width int) []rune {
 	return out
 }
 
+// Bars2 把包络渲染成两行、共 16 级的柱状波形。
+// 单行 8 级的起伏太小，视觉上接近一条平线；两行叠加后动态范围翻倍。
+// 返回顺序是 [上行, 下行]，空格表示该列没有达到对应高度。
+func Bars2(peaks []float64, width int) [2][]rune {
+	top := make([]rune, width)
+	bottom := make([]rune, width)
+	for i := 0; i < width; i++ {
+		top[i], bottom[i] = ' ', ' '
+	}
+	if width <= 0 || len(peaks) == 0 {
+		return [2][]rune{top, bottom}
+	}
+	for i := 0; i < width; i++ {
+		start := i * len(peaks) / width
+		end := (i + 1) * len(peaks) / width
+		if end <= start {
+			end = start + 1
+		}
+		if end > len(peaks) {
+			end = len(peaks)
+		}
+		peak := 0.0
+		for j := start; j < end; j++ {
+			if peaks[j] > peak {
+				peak = peaks[j]
+			}
+		}
+		level := int(peak*16 + 0.5)
+		if level < 0 {
+			level = 0
+		}
+		if level > 16 {
+			level = 16
+		}
+		if level >= 1 {
+			idx := level
+			if idx > len(levels) {
+				idx = len(levels)
+			}
+			bottom[i] = levels[idx-1]
+		}
+		if level > len(levels) {
+			top[i] = levels[level-len(levels)-1]
+		}
+	}
+	return [2][]rune{top, bottom}
+}
+
 // Encode 把包络序列化成 JSON，供本地缓存复用。
 func Encode(peaks []float64) []byte {
 	data, _ := json.Marshal(peaks)

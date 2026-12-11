@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -94,8 +95,10 @@ type Model struct {
 	status       string             // 底栏那行状态提示
 
 	// —— 封面 ——
-	coverArt     []string // 已渲染好的 ANSI 封面行
+	coverArt     []string // 已渲染好的 ANSI 封面行（半块或 kitty 占位符）
 	coverData    []byte   // 封面原始字节（窗口变化时据此重新渲染）
+	kittyEnabled bool     // 终端支持 kitty Unicode placeholder 时走真图片路径
+	kittyHint    string   // tmux passthrough 的处理结果，展示在顶部状态栏
 	coverArtSize [2]int   // 当前封面网格尺寸（列、行）
 	coverFor     string   // coverArt 对应的歌曲键
 
@@ -248,6 +251,9 @@ func Run() error {
 		return err
 	}
 	logger.Logf("app start, cookie=%s", paths.CookieFile)
+	logger.Logf("terminal: TERM_PROGRAM=%s version=%s tmux=%s kitty-images=%v",
+		os.Getenv("TERM_PROGRAM"), os.Getenv("TERM_PROGRAM_VERSION"),
+		os.Getenv("TMUX"), cover.KittySupported())
 
 	qqProvider := musicqq.New(store)
 	qqProvider.SetLogger(func(line string) { logger.Logf("%s", line) })
@@ -291,6 +297,9 @@ func Run() error {
 		providers[candidate.Source()] = candidate
 	}
 
+	kittyEnabled := cover.KittySupported()
+	kittyHint := cover.KittyHint()
+
 	m := &Model{
 		registry:         registry,
 		provider:         active,
@@ -298,6 +307,8 @@ func Run() error {
 		providers:        providers,
 		player:           p,
 		paths:            paths,
+		kittyEnabled:     kittyEnabled,
+		kittyHint:        kittyHint,
 		search:           textinput.New(),
 		lyricSearchInput: textinput.New(),
 		searchFocused:    true,
@@ -320,6 +331,11 @@ func Run() error {
 	m.restoreQueue()
 	m.syncLocalLibrary()
 
+	// 提示必须在 NewProgram 之前写入：Bubble Tea 拿到的是 model 的副本。
+	if kittyHint != "" {
+		m.status = kittyHint
+	}
+
 	prog := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	m.prog = prog
 
@@ -330,6 +346,16 @@ func Run() error {
 	}()
 
 	_, err = prog.Run()
+
+	// 终端图片不随进程自动消失，显式删除避免退出后留下残影。
+	if kittyEnabled {
+		seq := cover.KittyDelete()
+		if cover.KittyNeedsTmuxWrap() {
+			seq = cover.WrapTmux(seq)
+		}
+		_, _ = os.Stdout.Write([]byte(seq))
+	}
+
 	m.flushQueue()
 	m.saveSettings()
 	_ = p.Close()
@@ -1333,7 +1359,14 @@ func (m *Model) viewHeader() string {
 	status := label + " · " + state
 	left := ui.BrandStyle.Render("♪ MUSIC-TUI")
 	center := ui.MutedStyle.Render(status)
-	right := ui.MutedStyle.Render("macOS · mpv")
+	rightText := runtime.GOOS + " · mpv"
+	if m.kittyEnabled {
+		rightText += " · IMG"
+	}
+	right := ui.MutedStyle.Render(rightText)
+	if m.kittyHint != "" {
+		right = ui.WarnStyle.Render("⚠ " + ui.Truncate(m.kittyHint, 34))
+	}
 	gap := maxInt(1, m.width-lipgloss.Width(left)-lipgloss.Width(center)-lipgloss.Width(right)-6)
 	return ui.HeaderStyle.Width(m.width).Render(
 		left + strings.Repeat(" ", gap/2) + center + strings.Repeat(" ", gap-gap/2) + " " + right,
@@ -1582,7 +1615,7 @@ func (m *Model) viewNowPlaying(width, height int) string {
 	showWave := innerHeight >= 20 && len(m.waveFrames) > 0
 	waveRows := 0
 	if showWave {
-		waveRows = 2 // separator + bars
+		waveRows = 3 // separator + 两行波形
 	}
 	lyricRows := innerHeight - headerRows - 2 - waveRows
 	if lyricRows < 0 {
@@ -1709,13 +1742,14 @@ func (m *Model) viewWave(width int) string {
 			frames = scaled
 		}
 	}
-	bars := wave.Bars(frames, cols)
-	if len(bars) == 0 {
-		return ui.SectionLabelStyle.Render("AUDIO") + " " +
-			ui.MutedStyle.Render(strings.Repeat("·", cols))
+	bars := wave.Bars2(frames, cols)
+	label := ui.SectionLabelStyle.Render("AUDIO") + " "
+	pad := strings.Repeat(" ", lipgloss.Width("AUDIO")+1)
+	if len(bars[0]) == 0 {
+		return label + ui.MutedStyle.Render(strings.Repeat("·", cols)) + "\n" + pad
 	}
-	body := ui.WarnStyle.Render(string(bars))
-	return ui.SectionLabelStyle.Render("AUDIO") + " " + body
+	return label + ui.WarnStyle.Render(string(bars[0])) + "\n" +
+		pad + ui.WarnStyle.Render(string(bars[1]))
 }
 
 // waveWindow 按播放位置截取最近若干帧包络，每列约对应两帧以保证滚动平滑。
@@ -2298,10 +2332,16 @@ func (m *Model) coverCmd(song music.Song) tea.Cmd {
 	}
 }
 
-// coverSize 返回封面占用的字符格尺寸。14×7 个字符格等于 14×14 像素，
-// 足够辨认专辑主色调与大致构图；再大也只是把马赛克放大，没有信息量。
+// coverSize 返回封面占用的字符格尺寸。20×10 个字符格等于 20×20 像素，
+// 比 14×14 多一倍细节，宽度仍比最初的 28 列窄；配合 Lanczos3 缩放，
+// 小尺寸下也能保留轮廓而不是色块拼图。
 func (m *Model) coverSize() (int, int) {
-	return 14, 7
+	if m.kittyEnabled {
+		// 真图片占据每个字符格的完整像素区域，视觉上比半块大一圈；
+		// 缩到 80% 后与歌名那行更协调。
+		return 16, 8
+	}
+	return 20, 10
 }
 
 // renderCover 用缓存的图片字节重新渲染 ANSI 封面块，窗口尺寸变化时会重新执行。
@@ -2311,6 +2351,25 @@ func (m *Model) renderCover() {
 		return
 	}
 	cols, rows := m.coverSize()
+	if m.kittyEnabled {
+		// 先删掉终端里的旧图，再传新图；序列直接写 stdout，
+		// 不经过 View()，避免每次重绘都重新传输几十 KB。
+		seq := cover.KittyDelete() + cover.KittyTransmit(m.coverData, cols, rows)
+		if cover.KittyNeedsTmuxWrap() {
+			seq = cover.WrapTmux(seq)
+		}
+		if seq != "" {
+			if m.debugLog != nil {
+				m.debugLog.Logf("kitty transmit cols=%d rows=%d bytes=%d tmux=%v",
+					cols, rows, len(seq), cover.KittyNeedsTmuxWrap())
+			}
+			_, _ = os.Stdout.Write([]byte(seq))
+		}
+		// 占位符是普通文本：Bubble Tea 的重绘和光标定位都不需要特殊处理。
+		m.coverArt = cover.KittyPlaceholders(cols, rows)
+		m.coverArtSize = [2]int{cols, rows}
+		return
+	}
 	art, err := cover.Decode(m.coverData, cols, rows)
 	if err != nil {
 		m.coverArt = nil
