@@ -78,7 +78,7 @@ jobs:
 
       # 单独跑播放器测试：它走的是 Windows 命名管道，失败时能一眼定位。
       - name: Test named-pipe IPC
-        run: go test ./internal/player -v -count=1
+        run: go test ./internal/player -v -count=1 -timeout 120s
 
       - name: Test
-        run: go test ./... -count=1
+        run: go test ./... -count=1 -timeout 300s

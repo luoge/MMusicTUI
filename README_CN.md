@@ -123,4 +123,4 @@ MUSIC_TUI_ZZ=1   go test ./internal/app -run TestVisualLayoutDump -v
 
 ## License
 
-[Apache-2.0](LICENSE)
+[MIT](LICENSE)
