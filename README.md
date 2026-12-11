@@ -1,4 +1,7 @@
 # MMusicTUI
+![Go](https://img.shields.io/github/go-mod/go-version/luoge/MMusicTUI)
+[![Linux](https://github.com/luoge/MMusicTUI/actions/workflows/linux.yml/badge.svg)](https://github.com/luoge/MMusicTUI/actions/workflows/linux.yml)
+[![Windows](https://github.com/luoge/MMusicTUI/actions/workflows/windows.yml/badge.svg)](https://github.com/luoge/MMusicTUI/actions/workflows/windows.yml)
 
 **English** · [中文文档](README_CN.md)
 
