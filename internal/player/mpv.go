@@ -80,7 +80,7 @@ func Start(endpoint, logPath string) (*Player, error) {
 	if ao := strings.TrimSpace(os.Getenv("MUSIC_TUI_AO")); ao != "" {
 		args = append(args, "--ao="+ao)
 	}
-	cmd := exec.Command("mpv", args...)
+	cmd := exec.Command(executableName(), args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {

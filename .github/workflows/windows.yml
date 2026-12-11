@@ -25,36 +25,49 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Chocolatey 的 ffmpeg 包是官方维护的；mpv 包已被标记 deprecated，
-      # 所以装不上时退回到 shinchiro 的官方 Windows 构建（runner 自带 7z）。
+      # ffmpeg 用 Chocolatey（包是官方维护的）。
+      # mpv 的 Chocolatey 包已被标记 deprecated：安装显示成功但没有生成
+      # shim，PATH 里找不到可执行文件，所以直接从官方 Windows 构建解压。
       - name: Install mpv and ffmpeg
         shell: pwsh
         run: |
-          choco install ffmpeg -y --no-progress
-          choco install mpv -y --no-progress
-          $env:Path = "C:\ProgramData\chocolatey\bin;$env:Path"
+          $ErrorActionPreference = "Stop"
 
-          if (-not (Get-Command mpv -ErrorAction SilentlyContinue)) {
-            Write-Host "::warning::Chocolatey mpv package unavailable, downloading an official Windows build"
-            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
-            $asset = $release.assets |
-              Where-Object { $_.name -like "mpv-x86_64-*.7z" -and $_.name -notlike "*v3*" } |
-              Select-Object -First 1
-            if (-not $asset) { throw "no mpv Windows build found in the latest release" }
-            $archive = Join-Path $env:RUNNER_TEMP "mpv.7z"
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
-            $dir = Join-Path $env:RUNNER_TEMP "mpv"
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            7z x $archive "-o$dir" -y | Out-Null
-            $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            $env:Path = "$dir;$env:Path"
-          }
+          choco install ffmpeg -y --no-progress
+
+          $headers = @{ "User-Agent" = "music-tui-ci"; Accept = "application/vnd.github+json" }
+          $release = Invoke-RestMethod `
+            -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" `
+            -Headers $headers
+          $asset = $release.assets |
+            Where-Object { $_.name -like "mpv-x86_64-*.7z" -and $_.name -notlike "*v3*" } |
+            Select-Object -First 1
+          if (-not $asset) { throw "no x86_64 mpv build in release $($release.tag_name)" }
+
+          $archive = Join-Path $env:RUNNER_TEMP "mpv.7z"
+          Write-Host "downloading $($asset.name)"
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+
+          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
+          $dir = Join-Path $env:RUNNER_TEMP "mpv"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          & $sevenZip x $archive "-o$dir" -y | Out-Null
+
+          # 压缩包可能多包一层目录，按实际位置定位 mpv.exe。
+          $exe = Get-ChildItem -Path $dir -Filter mpv.exe -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "mpv.exe not found in $($asset.name)" }
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:Path = "$($exe.DirectoryName);$env:Path"
+          Write-Host "mpv -> $($exe.FullName)"
 
       - name: Verify media tools
         shell: pwsh
         run: |
           go env GOOS GOARCH
+          (Get-Command mpv).Source
           mpv --version | Select-Object -First 1
+          (Get-Command ffmpeg).Source
           ffmpeg -version | Select-Object -First 1
 
       - name: Build
