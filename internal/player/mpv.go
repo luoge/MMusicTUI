@@ -1,4 +1,6 @@
-// Package player 通过 mpv 的 JSON IPC socket 控制一个无窗口的后台播放进程。
+// Package player 通过 mpv 的 JSON IPC 控制一个无窗口的后台播放进程。
+// Unix 上走 Unix domain socket，Windows 上走命名管道，差异封装在
+// build-tag 的 ipc_*.go 里。
 package player
 
 import (
@@ -7,9 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -36,10 +38,10 @@ type rpcMessage struct {
 
 // Player 持有一个 mpv 进程及其 IPC 连接。
 type Player struct {
-	cmd    *exec.Cmd     // mpv 子进程
-	conn   net.Conn      // IPC 连接
-	enc    *json.Encoder // 命令编码器
-	events chan Event    // 推送给 UI 的事件通道
+	cmd    *exec.Cmd          // mpv 子进程
+	conn   io.ReadWriteCloser // IPC 连接（Unix socket 或 Windows 命名管道）
+	enc    *json.Encoder      // 命令编码器
+	events chan Event         // 推送给 UI 的事件通道
 
 	writeMu sync.Mutex              // 串行化写入，避免多 goroutine 交错
 	reqMu   sync.Mutex              // 保护 pending 与 nextID
@@ -49,11 +51,12 @@ type Player struct {
 	done chan struct{} // 关闭信号
 }
 
-// Start 启动一个无窗口的 mpv 子进程，并通过 Unix socket 建立 JSON IPC 连接。
+// Start 启动一个无窗口的 mpv 子进程，并通过 IPC 端点建立 JSON 连接。
 // mpv 只负责音频输出，所有控制都走 IPC，不依赖它的窗口或界面。
-func Start(socket, logPath string) (*Player, error) {
-	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("remove stale mpv socket: %w", err)
+// endpoint 在 Unix 上是 socket 文件，在 Windows 上是 \.\pipe\... 命名管道。
+func Start(endpoint, logPath string) (*Player, error) {
+	if err := prepareEndpoint(endpoint); err != nil {
+		return nil, err
 	}
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -70,29 +73,29 @@ func Start(socket, logPath string) (*Player, error) {
 		"--cache-secs=10",
 		"--volume=80",
 		"--http-header-fields=Referer: http://y.qq.com,User-Agent: Mozilla/5.0",
-		"--input-ipc-server=" + socket,
+		"--input-ipc-server=" + endpoint,
+	}
+	// 没有音频设备的环境（CI、headless 服务器）可以设 MUSIC_TUI_AO=null，
+	// 关掉真实输出但保留解码与 IPC，测试因此能跑完整链路。
+	if ao := strings.TrimSpace(os.Getenv("MUSIC_TUI_AO")); ao != "" {
+		args = append(args, "--ao="+ao)
 	}
 	cmd := exec.Command("mpv", args...)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
 		_ = logFile.Close()
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, fmt.Errorf("找不到 mpv，请先安装并加入 PATH（macOS: brew install mpv）")
+		}
 		return nil, fmt.Errorf("start mpv: %w", err)
 	}
 
-	var conn net.Conn
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err = net.Dial("unix", socket)
-		if err == nil {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if conn == nil {
+	conn, err := dialEndpoint(endpoint, 5*time.Second)
+	if err != nil {
 		_ = cmd.Process.Kill()
 		_ = logFile.Close()
-		return nil, fmt.Errorf("connect to mpv socket: %w", err)
+		return nil, fmt.Errorf("connect to mpv ipc: %w", err)
 	}
 
 	p := &Player{

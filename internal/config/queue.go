@@ -65,7 +65,7 @@ func (s *QueueStore) Save(state QueueState) error {
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		return fmt.Errorf("chmod queue state: %w", err)
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := replaceFile(tmp, s.path); err != nil {
 		return fmt.Errorf("replace queue state: %w", err)
 	}
 	return nil

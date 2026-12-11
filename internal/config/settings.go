@@ -54,7 +54,7 @@ func SaveSettings(path string, s Settings) error {
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		return fmt.Errorf("chmod settings: %w", err)
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := replaceFile(tmp, path); err != nil {
 		return fmt.Errorf("replace settings: %w", err)
 	}
 	return nil

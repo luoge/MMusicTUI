@@ -1,0 +1,71 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Build & test on Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    env:
+      # GitHub 的 Windows runner 没有可靠的音频输出设备。
+      # 用 mpv 的 null 输出跑完整解码与 IPC 链路，避免测试假失败。
+      MUSIC_TUI_AO: "null"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Chocolatey 的 ffmpeg 包是官方维护的；mpv 包已被标记 deprecated，
+      # 所以装不上时退回到 shinchiro 的官方 Windows 构建（runner 自带 7z）。
+      - name: Install mpv and ffmpeg
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          choco install mpv -y --no-progress
+          $env:Path = "C:\ProgramData\chocolatey\bin;$env:Path"
+
+          if (-not (Get-Command mpv -ErrorAction SilentlyContinue)) {
+            Write-Host "::warning::Chocolatey mpv package unavailable, downloading an official Windows build"
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+            $asset = $release.assets |
+              Where-Object { $_.name -like "mpv-x86_64-*.7z" -and $_.name -notlike "*v3*" } |
+              Select-Object -First 1
+            if (-not $asset) { throw "no mpv Windows build found in the latest release" }
+            $archive = Join-Path $env:RUNNER_TEMP "mpv.7z"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+            $dir = Join-Path $env:RUNNER_TEMP "mpv"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            7z x $archive "-o$dir" -y | Out-Null
+            $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $env:Path = "$dir;$env:Path"
+          }
+
+      - name: Verify media tools
+        shell: pwsh
+        run: |
+          go env GOOS GOARCH
+          mpv --version | Select-Object -First 1
+          ffmpeg -version | Select-Object -First 1
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      # 单独跑播放器测试：它走的是 Windows 命名管道，失败时能一眼定位。
+      - name: Test named-pipe IPC
+        run: go test ./internal/player -v -count=1
+
+      - name: Test
+        run: go test ./... -count=1

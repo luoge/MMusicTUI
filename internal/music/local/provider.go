@@ -362,12 +362,13 @@ func ScanDir(ctx context.Context, root string, onProgress func(ScanProgress)) ([
 		name := d.Name()
 		if d.IsDir() {
 			// 跳过隐藏目录与常见的系统目录，避免扫到 .git / node_modules 里。
-			if path != abs && (strings.HasPrefix(name, ".") || name == "node_modules" || name == "@eaDir") {
+			// 隐藏判断按平台区分：Unix 看前导点，Windows 还要看文件属性。
+			if path != abs && (isHiddenEntry(name, d) || name == "node_modules" || name == "@eaDir") {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if strings.HasPrefix(name, ".") {
+		if isHiddenEntry(name, d) {
 			return nil
 		}
 		if supportedExt[strings.ToLower(filepath.Ext(name))] {

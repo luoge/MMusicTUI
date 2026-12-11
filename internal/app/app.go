@@ -231,6 +231,9 @@ type lyricPickedMsg struct {
 // Run 是应用入口：解析本地路径、加载 Cookie、初始化日志、注册所有音乐平台、
 // 启动 mpv，然后进入 Bubble Tea 主循环，退出时落盘队列与偏好设置。
 func Run() error {
+	// Windows 控制台默认不是 UTF-8，先切代码页再渲染界面。
+	enableUTF8Console()
+
 	paths, err := config.ResolvePaths()
 	if err != nil {
 		return err
@@ -278,7 +281,7 @@ func Run() error {
 		status = active.Name() + " · 已登录"
 	}
 
-	p, err := player.Start(paths.MPVSocket, paths.MPVLogFile)
+	p, err := player.Start(paths.MPVEndpoint, paths.MPVLogFile)
 	if err != nil {
 		return err
 	}

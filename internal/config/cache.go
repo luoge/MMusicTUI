@@ -48,7 +48,7 @@ func (s *BlobStore) Write(key string, data []byte) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("write cache: %w", err)
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := replaceFile(tmp, target); err != nil {
 		return fmt.Errorf("replace cache: %w", err)
 	}
 	return nil
@@ -115,7 +115,7 @@ func (b *LyricBook) Put(songKey string, stored StoredLyric) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return fmt.Errorf("write lyric: %w", err)
 	}
-	if err := os.Rename(tmp, target); err != nil {
+	if err := replaceFile(tmp, target); err != nil {
 		return fmt.Errorf("replace lyric: %w", err)
 	}
 	return nil

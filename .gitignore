@@ -3,3 +3,7 @@
 .env
 .DS_Store
 .workbuddy/
+
+# 编译产物（本机与 CI 都可能生成）
+/music-tui
+/music-tui.exe

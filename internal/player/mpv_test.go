@@ -1,22 +1,32 @@
 package player
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
+
+// testEndpoint 按平台生成 mpv IPC 端点：Unix 用临时目录里的 socket 文件，
+// Windows 用带时间戳的命名管道（同一 PID 下两次测试不会撞名）。
+func testEndpoint(dir string) string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf(`\\.\pipe\music-tui-test-%d`, time.Now().UnixNano())
+	}
+	return filepath.Join(dir, "mpv.sock")
+}
 
 func TestMPVIPCPlayback(t *testing.T) {
 	if _, err := exec.LookPath("mpv"); err != nil {
 		t.Skip("mpv not installed")
 	}
 	dir := t.TempDir()
-	socket := filepath.Join(dir, "mpv.sock")
 	logPath := filepath.Join(dir, "mpv.log")
 
-	p, err := Start(socket, logPath)
+	p, err := Start(testEndpoint(dir), logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +68,7 @@ func TestAudioInfoReportsBitrate(t *testing.T) {
 		t.Fatalf("ffmpeg: %v %s", err, out)
 	}
 
-	p, err := Start(filepath.Join(dir, "mpv.sock"), filepath.Join(dir, "mpv.log"))
+	p, err := Start(testEndpoint(dir), filepath.Join(dir, "mpv.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,4 +91,18 @@ func TestAudioInfoReportsBitrate(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("mpv 未在 5 秒内报出音频码率")
+}
+
+// TestDialEndpointRetriesUntilTimeout 验证连接是「重试到超时」而不是一次失败就放弃：
+// mpv 创建 socket / 命名管道都需要几十毫秒，秒失败会让启动直接挂掉。
+func TestDialEndpointRetriesUntilTimeout(t *testing.T) {
+	dir := t.TempDir()
+	start := time.Now()
+	_, err := dialEndpoint(testEndpoint(dir), 400*time.Millisecond)
+	if err == nil {
+		t.Fatal("不存在端点时应返回错误")
+	}
+	if elapsed := time.Since(start); elapsed < 300*time.Millisecond {
+		t.Fatalf("应重试到超时才放弃，实际只用了 %v", elapsed)
+	}
 }

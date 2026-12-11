@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -43,8 +44,11 @@ func TestQueueStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("queue file must be 0600, got %o", perm)
+	// Windows 不暴露 Unix 权限位，这项只在类 Unix 上有意义。
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("queue file must be 0600, got %o", perm)
+		}
 	}
 
 	got := store.Load()

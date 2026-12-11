@@ -1,4 +1,4 @@
-// Package config 负责本地持久化：Cookie、队列、偏好设置以及 socket 与日志路径。
+// Package config 负责本地持久化：Cookie、队列、偏好设置以及 IPC 端点与日志路径。
 package config
 
 import (
@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -27,7 +29,7 @@ type Paths struct {
 	LyricDir     string // 歌词缓存目录
 	CoverDir     string // 封面缓存目录
 	WaveDir      string // 波形缓存目录
-	MPVSocket    string // mpv IPC 的 Unix socket
+	MPVEndpoint  string // mpv IPC 端点：Unix socket 文件，或 Windows 命名管道
 	MPVLogFile   string // mpv 自身日志
 	DebugLogFile string // 应用调试日志
 }
@@ -49,6 +51,13 @@ func ResolvePaths() (Paths, error) {
 			return Paths{}, fmt.Errorf("create cache dir %s: %w", sub, err)
 		}
 	}
+	// mpv 的 JSON IPC 在 Unix 上是 socket 文件，在 Windows 上只能是命名管道。
+	// 管道名带上 PID，避免多个实例互相抢占同一条管道。
+	endpoint := filepath.Join(dir, "mpv.sock")
+	if runtime.GOOS == "windows" {
+		endpoint = fmt.Sprintf(`\\.\pipe\music-tui-%d`, os.Getpid())
+	}
+
 	return Paths{
 		Dir:          dir,
 		CookieFile:   filepath.Join(dir, cookieFileName),
@@ -57,10 +66,24 @@ func ResolvePaths() (Paths, error) {
 		LyricDir:     filepath.Join(dir, "lyrics"),
 		CoverDir:     filepath.Join(dir, "covers"),
 		WaveDir:      filepath.Join(dir, "wave"),
-		MPVSocket:    filepath.Join(dir, "mpv.sock"),
+		MPVEndpoint:  endpoint,
 		MPVLogFile:   filepath.Join(dir, "mpv.log"),
 		DebugLogFile: filepath.Join(dir, "debug.log"),
 	}, nil
+}
+
+// replaceFile 原子替换目标文件。
+// Windows 上杀毒软件或索引服务可能短暂占用目标文件，让 Rename 返回
+// sharing violation；Unix 上同名覆盖是原子操作，重试只在出错时发生。
+func replaceFile(tmp, target string) error {
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = os.Rename(tmp, target); err == nil {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
 }
 
 // CookieStore 用一个权限 0600 的 JSON 文件保存各平台的 Cookie。
@@ -142,7 +165,7 @@ func (s *CookieStore) save() error {
 	if err := os.Chmod(tmp, 0o600); err != nil {
 		return fmt.Errorf("chmod cookie file: %w", err)
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := replaceFile(tmp, s.path); err != nil {
 		return fmt.Errorf("replace cookie file: %w", err)
 	}
 	return nil
