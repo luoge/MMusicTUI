@@ -1,0 +1,45 @@
+name: Linux
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Build & test on Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      # runner 没有音频输出设备，用 mpv 的 null 输出跑完整解码与 IPC 链路。
+      MUSIC_TUI_AO: "null"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install mpv and ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mpv ffmpeg
+
+      - name: Verify media tools
+        run: |
+          go env GOOS GOARCH
+          command -v mpv && mpv --version | head -n 1
+          command -v ffmpeg && ffmpeg -version | head -n 1
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -count=1 -timeout 300s

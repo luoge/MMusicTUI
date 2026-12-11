@@ -7,7 +7,7 @@ A terminal music player built on [Bubble Tea](https://github.com/charmbracelet/b
 ## Features
 
 - **Three sources**: QQ Music (WeChat QR login), Kuwo Music (no account needed), local library (directory scan)
-- **Playback**: external `mpv` process, audio only, driven over JSON IPC through a Unix socket
+- **Playback**: external `mpv` process, audio only, driven over JSON IPC (Unix socket, or a named pipe on Windows)
 - **Lyrics**: auto-matching plus manual search with `C`; played / current / upcoming lines are coloured differently and scroll with playback
 - **Cover art**: ANSI truecolor half-block rendering, no image protocol required; local tracks use embedded artwork first, then a Kuwo lookup
 - **Quality badge**: one unified `SQ` (lossless) / `HQ` (high bitrate) / hidden (standard) marker next to the title
@@ -19,11 +19,23 @@ A terminal music player built on [Bubble Tea](https://github.com/charmbracelet/b
 
 | Platform | Status | Notes |
 | --- | --- | --- |
-| macOS | Supported | Primary development and validation platform |
-| Linux | Expected to work | XDG-compliant paths, same dependencies as macOS; not verified in CI |
-| Windows | Not supported | mpv control relies on a Unix domain socket; named-pipe support is not implemented |
+| macOS | Supported | Development platform, used daily |
+| Linux | Supported (CI) | Verified by the `ubuntu-latest` workflow; never played on physical hardware |
+| Windows | Supported (CI) | Named-pipe IPC instead of a Unix socket; verified by the `windows-latest` workflow; never played on physical hardware |
 
-On Windows you can run it inside WSL2 (audio works through WSLg on Windows 11).
+Windows Terminal is recommended over the legacy console host.
+
+## Validation status
+
+Windows and Linux pass CI, **but neither has been played on real hardware yet**.
+
+| Platform | CI | Real hardware |
+| --- | --- | --- |
+| macOS | — | ✅ developed and used daily |
+| Linux | ✅ `ubuntu-latest`: build, vet, full test suite | ❌ not run |
+| Windows | ✅ `windows-latest`: build, vet, full test suite, real named-pipe IPC | ❌ not run |
+
+CI covers compilation, static analysis and the player tests — on Windows those really do create a named pipe, speak JSON IPC and read position/bitrate back. What CI **cannot** cover: audio output devices, terminal rendering and CJK cell widths, and each distribution's mpv packaging. Treat Windows/Linux support as code-verified, not end-to-end verified. Bug reports from real machines are welcome.
 
 ## Requirements
 
@@ -43,16 +55,21 @@ sudo dnf install mpv ffmpeg
 
 # Arch Linux
 sudo pacman -S mpv ffmpeg
+
+# Windows (Scoop) — or grab mpv.exe from https://mpv.io/installation/
+scoop install mpv ffmpeg
 ```
 
-On macOS you can also `brew install go`. On Linux, use your distribution's package or the official tarball — the version must be 1.26 or newer.
+On macOS you can also `brew install go`. On Linux, use your distribution's package or the official tarball — the version must be 1.26 or newer. On Windows, `scoop install go` or the official MSI works, as long as `mpv.exe` ends up on your `PATH`.
 
 ## Run
 
 ```bash
 go run .
-# or
-go build -o music-tui . && ./music-tui
+
+# or build a binary
+go build -o music-tui . && ./music-tui           # macOS / Linux
+go build -o music-tui.exe . && .\music-tui.exe   # Windows
 ```
 
 ## Keybindings
@@ -99,6 +116,7 @@ The bitrate comes from the source first; when the source does not declare one (l
 | --- | --- |
 | macOS | `~/Library/Application Support/music-tui/` |
 | Linux | `$XDG_CONFIG_HOME/music-tui/` (defaults to `~/.config/music-tui/`) |
+| Windows | `%AppData%\music-tui\` |
 
 ```
 cookies.json       per-source cookies (0600)
@@ -119,6 +137,9 @@ go vet ./...
 # Tests that hit real APIs or need an account are skipped by default:
 MUSIC_TUI_LIVE=1 go test ./internal/music/qq ./internal/music/kuwo ./internal/app
 MUSIC_TUI_ZZ=1   go test ./internal/app -run TestVisualLayoutDump -v
+
+# CI / headless hosts without an audio device: keep decoding, mute the output
+MUSIC_TUI_AO=null go test ./...
 ```
 
 ## License

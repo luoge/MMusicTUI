@@ -7,7 +7,7 @@
 ## 功能
 
 - **三个音乐源**：QQ 音乐（微信扫码登录）、酷我音乐（免登录）、本地音乐（扫描目录）
-- **播放**：外部 mpv 进程，纯音频无窗口，通过 Unix socket JSON IPC 控制
+- **播放**：外部 mpv 进程，纯音频无窗口，通过 JSON IPC 控制（Unix socket，Windows 用命名管道）
 - **歌词**：自动匹配 + `C` 键手动搜索；已播放/当前行/未播放三态着色，随进度滚动
 - **封面**：ANSI 真彩色半块渲染（不依赖图片协议），本地曲目支持内嵌封面与酷我兜底
 - **音质标识**：歌名右侧统一显示 `SQ`（无损）/ `HQ`（高码率）/ 不显示（普通）三档
@@ -19,11 +19,23 @@
 
 | 平台 | 状态 | 说明 |
 | --- | --- | --- |
-| macOS | 主要支持 | 开发与完整验证平台 |
-| Linux | 预期可用 | 路径遵循 XDG 规范，依赖与 macOS 相同；未在 CI 上验证 |
-| Windows | 不支持 | mpv 控制依赖 Unix domain socket，尚未适配命名管道 |
+| macOS | 支持 | 开发与日常使用平台 |
+| Linux | 支持（CI 验证） | 通过 `ubuntu-latest` 工作流；未在真机上实际播放 |
+| Windows | 支持（CI 验证） | 命名管道代替 Unix socket；通过 `windows-latest` 工作流；未在真机上实际播放 |
 
-Windows 用户可通过 WSL2 运行（Windows 11 的 WSLg 提供音频输出）。
+Windows 上建议使用 Windows Terminal，而不是旧版控制台宿主。
+
+## 验证状态
+
+Windows 与 Linux **通过的是 CI，不是本机实测**。
+
+| 平台 | CI | 真机 |
+| --- | --- | --- |
+| macOS | — | ✅ 开发并日常使用 |
+| Linux | ✅ `ubuntu-latest`：构建、vet、全部测试 | ❌ 未运行 |
+| Windows | ✅ `windows-latest`：构建、vet、全部测试，真实建立命名管道收发 IPC | ❌ 未运行 |
+
+CI 覆盖编译、静态检查与播放器测试 —— Windows 上确实会创建命名管道、收发 JSON IPC 并读回进度与码率。CI **覆盖不到**的是：音频输出设备、终端渲染与中文字宽、各发行版的 mpv 打包差异。所以 Windows / Linux 的「支持」属于**代码级验证**，不是端到端验证；真机上的问题欢迎反馈。
 
 ## 环境准备
 
@@ -43,16 +55,21 @@ sudo dnf install mpv ffmpeg
 
 # Arch Linux
 sudo pacman -S mpv ffmpeg
+
+# Windows（Scoop）—— 也可从 https://mpv.io/installation/ 下载 mpv.exe
+scoop install mpv ffmpeg
 ```
 
-macOS 也可用 `brew install go` 安装 Go；Linux 建议使用发行版仓库或官方 tarball（版本需 ≥ 1.26）。
+macOS 也可用 `brew install go` 安装 Go；Linux 建议使用发行版仓库或官方 tarball（版本需 ≥ 1.26）。Windows 上 `scoop install go` 或官方 MSI 都可以，只要 `mpv.exe` 在 `PATH` 里。
 
 ## 运行
 
 ```bash
 go run .
-# 或
-go build -o music-tui . && ./music-tui
+
+# 或构建二进制
+go build -o music-tui . && ./music-tui           # macOS / Linux
+go build -o music-tui.exe . && .\music-tui.exe   # Windows
 ```
 
 ## 快捷键
@@ -99,6 +116,7 @@ go build -o music-tui . && ./music-tui
 | --- | --- |
 | macOS | `~/Library/Application Support/music-tui/` |
 | Linux | `$XDG_CONFIG_HOME/music-tui/`（默认 `~/.config/music-tui/`） |
+| Windows | `%AppData%\music-tui\` |
 
 ```
 cookies.json       各平台 Cookie（0600）
@@ -119,6 +137,9 @@ go vet ./...
 # 需要真实接口/账号的测试默认跳过：
 MUSIC_TUI_LIVE=1 go test ./internal/music/qq ./internal/music/kuwo ./internal/app
 MUSIC_TUI_ZZ=1   go test ./internal/app -run TestVisualLayoutDump -v
+
+# CI / 无音频设备的环境：保留解码、关掉真实输出
+MUSIC_TUI_AO=null go test ./...
 ```
 
 ## License
