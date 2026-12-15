@@ -165,6 +165,21 @@ type LyricCandidate struct {
 	Preview string
 }
 
+// Ranking 是榜单目录里的一项（如「热歌榜」「飙升榜」）。
+type Ranking struct {
+	ID          string
+	Name        string
+	Description string
+	TrackCount  int
+}
+
+// RankProvider 是可选能力：提供平台榜单目录与榜单内歌曲。
+// UI 用类型断言调用，未实现的平台（如本地音乐）不会显示入口。
+type RankProvider interface {
+	Rankings(ctx context.Context) ([]Ranking, error)
+	RankingSongs(ctx context.Context, id string) ([]Song, error)
+}
+
 // LyricProvider 是可选能力：支持歌词搜索与手动指定歌词的平台实现它。
 // UI 通过类型断言调用，不支持的平台自动降级。
 type LyricProvider interface {

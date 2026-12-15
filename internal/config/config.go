@@ -25,6 +25,7 @@ type Paths struct {
 	Dir          string // 应用数据根目录
 	CookieFile   string // 各平台 Cookie（0600 JSON）
 	QueueFile    string // QQ 平台的旧队列文件（兼容保留）
+	QueueAllFile string // 跨平台统一队列（当前使用）
 	SettingsFile string // 偏好设置（当前平台等）
 	LyricDir     string // 歌词缓存目录
 	CoverDir     string // 封面缓存目录
@@ -62,6 +63,7 @@ func ResolvePaths() (Paths, error) {
 		Dir:          dir,
 		CookieFile:   filepath.Join(dir, cookieFileName),
 		QueueFile:    filepath.Join(dir, queueFileName),
+		QueueAllFile: filepath.Join(dir, "queue-all.json"),
 		SettingsFile: filepath.Join(dir, "settings.json"),
 		LyricDir:     filepath.Join(dir, "lyrics"),
 		CoverDir:     filepath.Join(dir, "covers"),

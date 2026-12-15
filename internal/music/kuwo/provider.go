@@ -498,6 +498,58 @@ func (p *Provider) UserPlaylists(ctx context.Context) ([]music.Playlist, error) 
 	return nil, music.ErrUnsupported
 }
 
+// Rankings 返回酷我榜单目录（榜单菜单来自官网 SSR 数据，无需登录）。
+func (p *Provider) Rankings(ctx context.Context) ([]music.Ranking, error) {
+	lists, err := kwlib.GetTopLists()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]music.Ranking, 0, len(lists))
+	for _, l := range lists {
+		out = append(out, music.Ranking{
+			ID: l.ID, Name: l.Name, Description: l.Description, TrackCount: l.TrackCount,
+		})
+	}
+	return out, nil
+}
+
+// RankingSongs 返回指定榜单的歌曲，名次与升降位保留在 Extra。
+func (p *Provider) RankingSongs(ctx context.Context, id string) ([]music.Song, error) {
+	songs, err := kwlib.GetTopListSongs(id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]music.Song, 0, len(songs))
+	for _, s := range songs {
+		out = append(out, fromLibSong(s))
+	}
+	return out, nil
+}
+
+// fromLibSong 把 music-lib 的歌曲转成项目模型；rid 优先作为 ID，
+// 保证榜单歌曲能直接复用现有的播放地址解析链路。
+func fromLibSong(s musiclib.Song) music.Song {
+	extra := make(map[string]string, len(s.Extra))
+	for k, v := range s.Extra {
+		extra[k] = v
+	}
+	id := s.ID
+	if rid := extra["rid"]; rid != "" {
+		id = rid
+	}
+	return music.Song{
+		ID:       id,
+		Source:   music.SourceKuwo,
+		Title:    strings.TrimSpace(s.Name),
+		Artist:   cleanArtist(s.Artist),
+		Album:    s.Album,
+		Duration: time.Duration(s.Duration) * time.Second,
+		CoverURL: s.Cover,
+		IsVIP:    s.IsVIP,
+		Extra:    extra,
+	}
+}
+
 // IsLoggedIn 仅表示是否存有酷我 Cookie；酷我匿名也能播放，不影响使用。
 func (p *Provider) IsLoggedIn(ctx context.Context) (bool, error) {
 	return strings.TrimSpace(p.store.Get("kuwo")) != "", nil

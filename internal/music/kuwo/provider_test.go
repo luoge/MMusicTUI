@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -252,4 +253,34 @@ func TestDescribeBitrate(t *testing.T) {
 			t.Fatalf("%s 的界面标识应为 %q，实际 %q", c.br, c.badge, badge)
 		}
 	}
+}
+
+// TestLiveRankingsConvert 验证真实榜单数据能转成可直接播放的歌曲模型。
+func TestLiveRankingsConvert(t *testing.T) {
+	if os.Getenv("MUSIC_TUI_LIVE") != "1" {
+		t.Skip("set MUSIC_TUI_LIVE=1 to hit the Kuwo toplist endpoints")
+	}
+	store, err := config.NewCookieStore(filepath.Join(t.TempDir(), "cookies.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := New(store)
+	lists, err := p.Rankings(context.Background())
+	if err != nil || len(lists) == 0 {
+		t.Fatalf("rankings: %v, count=%d", err, len(lists))
+	}
+	t.Logf("榜单数=%d 首个=%s/%s", len(lists), lists[0].ID, lists[0].Name)
+
+	songs, err := p.RankingSongs(context.Background(), lists[0].ID)
+	if err != nil || len(songs) == 0 {
+		t.Fatalf("ranking songs: %v, count=%d", err, len(songs))
+	}
+	first := songs[0]
+	if first.ID == "" || first.Title == "" || first.Source != music.SourceKuwo {
+		t.Fatalf("歌曲模型不完整: %+v", first)
+	}
+	if first.Extra["rank"] == "" || first.Extra["rid"] == "" {
+		t.Fatalf("缺少名次或 rid: %+v", first.Extra)
+	}
+	t.Logf("首曲=%s/%s id=%s rank=%s", first.Title, first.Artist, first.ID, first.Extra["rank"])
 }

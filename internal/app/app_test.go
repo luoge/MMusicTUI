@@ -657,6 +657,7 @@ func newMultiPlatformModel(t *testing.T) (*Model, config.Paths) {
 	paths := config.Paths{
 		Dir:          dir,
 		QueueFile:    filepath.Join(dir, "queue.json"),
+		QueueAllFile: filepath.Join(dir, "queue-all.json"),
 		SettingsFile: filepath.Join(dir, "settings.json"),
 		LyricDir:     filepath.Join(dir, "lyrics"),
 		CoverDir:     filepath.Join(dir, "covers"),
@@ -689,7 +690,7 @@ func newMultiPlatformModel(t *testing.T) (*Model, config.Paths) {
 			music.SourceQQ: qq, music.SourceKuwo: kuwo, music.SourceLocal: localProvider,
 		},
 		paths:            paths,
-		queueStore:       config.NewQueueStore(paths.QueueFileFor("qq")),
+		queueStore:       config.NewQueueStore(paths.QueueAllFile),
 		lyricBook:        config.NewLyricBook(paths.LyricDir),
 		coverStore:       &config.BlobStore{Dir: paths.CoverDir},
 		waveStore:        &config.BlobStore{Dir: paths.WaveDir},
@@ -706,50 +707,64 @@ func newMultiPlatformModel(t *testing.T) (*Model, config.Paths) {
 	return m, paths
 }
 
-func TestSwitchSourceIsolatesQueueAndCookies(t *testing.T) {
+func TestSwitchSourceKeepsUnifiedQueue(t *testing.T) {
 	m, paths := newMultiPlatformModel(t)
+	m.queue = append(m.queue, music.Song{
+		ID: "k1", Source: music.SourceKuwo, Title: "小半", Duration: 4 * time.Minute,
+	})
 
 	if err := m.switchSource(music.SourceKuwo); err != nil {
 		t.Fatal(err)
 	}
-	if m.source != music.SourceKuwo {
-		t.Fatalf("source not switched: %s", m.source)
-	}
-	if m.provider.Source() != music.SourceKuwo {
-		t.Fatalf("provider not switched: %s", m.provider.Source())
-	}
-	if len(m.queue) != 0 {
-		t.Fatalf("the QQ queue must not leak into Kuwo, got %d songs", len(m.queue))
+	if m.source != music.SourceKuwo || m.provider.Source() != music.SourceKuwo {
+		t.Fatalf("平台未切换: source=%s provider=%s", m.source, m.provider.Source())
 	}
 
-	// A queue built on Kuwo is written to its own file.
-	m.queue = []music.Song{{ID: "k1", Source: music.SourceKuwo, Title: "小半", Duration: 4 * time.Minute}}
+	// 统一队列：切换平台不清空、也不隔离各平台的歌。
+	if len(m.queue) != 2 {
+		t.Fatalf("切换后队列应保留两首跨平台歌曲，实际 %d", len(m.queue))
+	}
+	if got := m.providerFor(m.queue[0]).Source(); got != music.SourceQQ {
+		t.Fatalf("QQ 歌曲应路由到 QQ Provider，实际 %s", got)
+	}
+	if got := m.providerFor(m.queue[1]).Source(); got != music.SourceKuwo {
+		t.Fatalf("酷我歌曲应路由到酷我 Provider，实际 %s", got)
+	}
+
+	// 队列写入统一文件，而不是按平台分文件。
 	m.markQueueDirty()
 	m.flushQueue()
-	if _, err := os.Stat(filepath.Join(paths.Dir, "queue-kuwo.json")); err != nil {
-		t.Fatalf("kuwo queue file missing: %v", err)
+	if _, err := os.Stat(paths.QueueAllFile); err != nil {
+		t.Fatalf("统一队列文件缺失: %v", err)
 	}
 
-	// Switching back restores the QQ queue from queue.json.
-	qqState := config.NewQueueStore(paths.QueueFile)
-	if err := qqState.Save(config.QueueState{Songs: m.mustQQQueue(), Cursor: 0}); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.switchSource(music.SourceQQ); err != nil {
-		t.Fatal(err)
-	}
-	if len(m.queue) != 1 || m.queue[0].Title != "十年" {
-		t.Fatalf("QQ queue was not restored: %+v", m.queue)
-	}
-
-	// The chosen platform is persisted for the next launch.
-	if got := config.LoadSettings(paths.SettingsFile); got.Source != "qq" {
-		t.Fatalf("settings not persisted: %+v", got)
+	if got := config.LoadSettings(paths.SettingsFile); got.Source != "kuwo" {
+		t.Fatalf("当前平台未持久化: %+v", got)
 	}
 }
 
-func (m *Model) mustQQQueue() []music.Song {
-	return []music.Song{{ID: "q1", Source: music.SourceQQ, Title: "十年", Duration: 3 * time.Minute}}
+func TestSourceTagOnQueueRows(t *testing.T) {
+	cases := map[music.Source]string{
+		music.SourceQQ:    "【QQ音乐】",
+		music.SourceKuwo:  "【酷我】",
+		music.SourceLocal: "【本地】",
+	}
+	for src, want := range cases {
+		if got := sourceTag(src); got != want {
+			t.Fatalf("%s 的来源标记应为 %q，实际 %q", src, want, got)
+		}
+	}
+	if got := sourceTag(music.Source("unknown")); got != "" {
+		t.Fatalf("未知来源不应有标记，实际 %q", got)
+	}
+
+	// 混排队列里每首都带自己的来源标记。
+	m, _ := newMultiPlatformModel(t)
+	m.queue = append(m.queue, music.Song{ID: "k2", Source: music.SourceKuwo, Title: "小半"})
+	out := ansiPattern.ReplaceAllString(m.viewQueue(80, 40), "")
+	if !strings.Contains(out, "【QQ音乐】十年") || !strings.Contains(out, "【酷我】小半") {
+		t.Fatalf("队列行缺少来源标记：\n%s", out)
+	}
 }
 
 func TestPlatformPickerListsProvidersAndSwitches(t *testing.T) {
@@ -1247,5 +1262,232 @@ func TestCoverSizeKittyMode(t *testing.T) {
 	m.kittyEnabled = true
 	if cols, rows := m.coverSize(); cols != 16 || rows != 8 {
 		t.Fatalf("kitty 模式应为 16x8，实际 %dx%d", cols, rows)
+	}
+}
+
+// fakeRankProvider 让榜单流程测试不必联网。
+type fakeRankProvider struct {
+	fakeProvider
+	rankings  []music.Ranking
+	rankSongs []music.Song
+}
+
+func (f *fakeRankProvider) Rankings(context.Context) ([]music.Ranking, error) {
+	return f.rankings, nil
+}
+
+func (f *fakeRankProvider) RankingSongs(context.Context, string) ([]music.Song, error) {
+	return f.rankSongs, nil
+}
+
+func TestRankPickerFlow(t *testing.T) {
+	m, _ := newQueueModel(t, "已在队列的歌")
+	song1 := music.Song{ID: "r1", Source: music.SourceQQ, Title: "榜单歌一", Artist: "甲", Extra: map[string]string{"rank": "1"}}
+	song2 := music.Song{ID: "r2", Source: music.SourceQQ, Title: "榜单歌二", Artist: "乙", Extra: map[string]string{"rank": "2"}}
+	m.provider = &fakeRankProvider{
+		rankings:  []music.Ranking{{ID: "top1", Name: "热歌榜", TrackCount: 2}},
+		rankSongs: []music.Song{song1, song2},
+	}
+
+	// b 打开榜单目录并触发异步加载。
+	next, cmd := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	m = next.(*Model)
+	if !m.rankOpen || cmd == nil {
+		t.Fatal("按 b 应打开榜单目录并发起加载")
+	}
+	msg, ok := cmd().(rankingsMsg)
+	if !ok || msg.err != nil || len(msg.rankings) != 1 {
+		t.Fatalf("榜单目录加载结果异常: %+v", msg)
+	}
+	updated, _ := m.Update(msg)
+	m = updated.(*Model)
+	if len(m.rankings) != 1 {
+		t.Fatalf("榜单未写入状态: %+v", m.rankings)
+	}
+
+	// Enter 进入歌曲列表。
+	next, cmd = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(*Model)
+	if !m.rankSongsOpen || cmd == nil {
+		t.Fatal("Enter 应打开榜单歌曲列表")
+	}
+	songsMsg, ok := cmd().(rankingSongsMsg)
+	if !ok || len(songsMsg.songs) != 2 {
+		t.Fatalf("榜单歌曲加载结果异常: %+v", songsMsg)
+	}
+	updated, _ = m.Update(songsMsg)
+	m = updated.(*Model)
+
+	// + 加入第一首；再次 + 不应重复。
+	before := len(m.queue)
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	m = next.(*Model)
+	if len(m.queue) != before+1 {
+		t.Fatalf("按 + 应加入队列，实际 %d → %d", before, len(m.queue))
+	}
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	m = next.(*Model)
+	if len(m.queue) != before+1 {
+		t.Fatalf("重复按 + 不应重复加入，实际 %d", len(m.queue))
+	}
+
+	// - 移除；再按一次只留「已在队列中」的提示，不再减少。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'-'}})
+	m = next.(*Model)
+	if len(m.queue) != before {
+		t.Fatalf("按 - 应移除队列，实际 %d", len(m.queue))
+	}
+
+	// 上下移动光标到第二首，a 全部加入（去重后只加一首）。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(*Model)
+	if m.rankSongCursor != 1 {
+		t.Fatalf("光标应移到第二首，实际 %d", m.rankSongCursor)
+	}
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = next.(*Model)
+	if len(m.queue) != before+2 {
+		t.Fatalf("a 应把不在队列的歌曲全部加入，实际 %d", len(m.queue))
+	}
+
+	// Esc 先返回目录，再关闭整个榜单。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(*Model)
+	if !m.rankOpen || m.rankSongsOpen {
+		t.Fatal("第一次 Esc 应回到榜单目录")
+	}
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(*Model)
+	if m.rankOpen {
+		t.Fatal("第二次 Esc 应关闭榜单")
+	}
+}
+
+func TestRankCursorWraps(t *testing.T) {
+	m, _ := newQueueModel(t, "小半")
+	m.rankings = []music.Ranking{{ID: "a"}, {ID: "b"}, {ID: "c"}}
+	m.rankSongs = []music.Song{{ID: "s1"}, {ID: "s2"}}
+
+	m.moveRankCursor(-1)
+	if m.rankCursor != 2 {
+		t.Fatalf("榜单光标应循环到末尾，实际 %d", m.rankCursor)
+	}
+	m.moveRankSong(1)
+	if m.rankSongCursor != 1 {
+		t.Fatalf("歌曲光标应前移，实际 %d", m.rankSongCursor)
+	}
+	m.moveRankSong(1)
+	if m.rankSongCursor != 0 {
+		t.Fatalf("歌曲光标应循环回开头，实际 %d", m.rankSongCursor)
+	}
+}
+
+func TestRankBadgeMarksQueuedSong(t *testing.T) {
+	m, _ := newQueueModel(t, "小半")
+	song := music.Song{ID: "dup", Source: music.SourceQQ, Title: "已加入"}
+	m.rankSongs = []music.Song{song}
+	m.rankSongsOpen = true
+	if !m.queueHasSong(song) {
+		// 队列里还没有，先加入
+		m.queue = append(m.queue, song)
+	}
+	out := ansiPattern.ReplaceAllString(m.viewRankSongsPopup(60), "")
+	if !strings.Contains(out, "✓") {
+		t.Fatalf("已在队列的歌曲应打勾：\n%s", out)
+	}
+}
+
+// TestSearchPopupStaysOpenAfterAdd 校验搜索结果增删后弹窗保持打开，可连续添加。
+func TestSearchPopupStaysOpenAfterAdd(t *testing.T) {
+	m, _ := newQueueModel(t, "已在队列")
+	m.searchOpen = true
+	m.searchQuery = "十年"
+	m.searchResults = []music.Song{
+		{ID: "search1", Source: music.SourceQQ, Title: "十年", Artist: "陈奕迅"},
+		{ID: "search2", Source: music.SourceQQ, Title: "晴天", Artist: "周杰伦"},
+	}
+	before := len(m.queue)
+
+	// + 加入后弹窗仍在，可继续操作。
+	next, _ := m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	m = next.(*Model)
+	if !m.searchOpen {
+		t.Fatal("按 + 加入后弹窗不应关闭")
+	}
+	if len(m.queue) != before+1 {
+		t.Fatalf("按 + 应加入队列，实际 %d → %d", before, len(m.queue))
+	}
+
+	// 再次 + 不应重复加入。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'+'}})
+	m = next.(*Model)
+	if len(m.queue) != before+1 {
+		t.Fatalf("重复按 + 不应重复加入，实际 %d", len(m.queue))
+	}
+
+	// - 移除后弹窗仍在。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'-'}})
+	m = next.(*Model)
+	if !m.searchOpen || len(m.queue) != before {
+		t.Fatalf("按 - 应移除且保持弹窗，searchOpen=%v queue=%d", m.searchOpen, len(m.queue))
+	}
+
+	// Enter 也不再关闭弹窗。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(*Model)
+	if !m.searchOpen || len(m.queue) != before+1 {
+		t.Fatalf("Enter 应加入且保持弹窗，searchOpen=%v queue=%d", m.searchOpen, len(m.queue))
+	}
+
+	// a 全部加入（去重后只加剩下的一首）。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = next.(*Model)
+	if !m.searchOpen || len(m.queue) != before+2 {
+		t.Fatalf("a 应加入剩余歌曲且保持弹窗，searchOpen=%v queue=%d", m.searchOpen, len(m.queue))
+	}
+
+	// Esc 才关闭。
+	next, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(*Model)
+	if m.searchOpen {
+		t.Fatal("Esc 应关闭搜索弹窗")
+	}
+}
+
+// TestMigrateLegacyQueues 验证首次启动会把旧的分平台队列合并成统一队列。
+func TestMigrateLegacyQueues(t *testing.T) {
+	m, paths := newMultiPlatformModel(t)
+	qqSong := music.Song{ID: "old-qq", Source: music.SourceQQ, Title: "十年"}
+	kwSong := music.Song{ID: "old-kw", Source: music.SourceKuwo, Title: "小半"}
+
+	if err := config.NewQueueStore(paths.QueueFileFor("qq")).Save(config.QueueState{
+		Songs: []music.Song{qqSong}, Current: "qq:old-qq", Volume: 66,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.NewQueueStore(paths.QueueFileFor("kuwo")).Save(config.QueueState{
+		Songs: []music.Song{kwSong},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	m.queue = nil
+	m.restoreQueue()
+	if len(m.queue) != 2 {
+		t.Fatalf("应合并旧队列的两首歌，实际 %d", len(m.queue))
+	}
+	if m.volume != 66 {
+		t.Fatalf("音量应从旧 QQ 队列恢复，实际 %d", m.volume)
+	}
+	if m.current == nil || m.current.Key() != "qq:old-qq" {
+		t.Fatalf("当前曲应从旧 QQ 队列恢复，实际 %+v", m.current)
+	}
+
+	// 迁移结果已写入统一文件，下次启动不会再重复合并。
+	m.markQueueDirty()
+	m.flushQueue()
+	state := config.NewQueueStore(paths.QueueAllFile).Load()
+	if len(state.Songs) != 2 {
+		t.Fatalf("统一队列应有两首歌，实际 %d", len(state.Songs))
 	}
 }

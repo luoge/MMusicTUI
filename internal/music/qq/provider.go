@@ -149,6 +149,58 @@ func (p *Provider) AudioStream(ctx context.Context, song music.Song, quality mus
 	return p.api.audioStream(ctx, song, quality, p.store.Get("qq"))
 }
 
+// Rankings 返回 QQ 音乐榜单目录（无需登录）。
+func (p *Provider) Rankings(ctx context.Context) ([]music.Ranking, error) {
+	lists, err := qqlib.GetTopLists()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]music.Ranking, 0, len(lists))
+	for _, l := range lists {
+		out = append(out, music.Ranking{
+			ID: l.ID, Name: l.Name, Description: l.Description, TrackCount: l.TrackCount,
+		})
+	}
+	return out, nil
+}
+
+// RankingSongs 返回指定榜单的歌曲，名次保留在 Extra["rank"]。
+func (p *Provider) RankingSongs(ctx context.Context, id string) ([]music.Song, error) {
+	songs, err := qqlib.GetTopListSongs(id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]music.Song, 0, len(songs))
+	for _, s := range songs {
+		out = append(out, fromLibSong(s))
+	}
+	return out, nil
+}
+
+// fromLibSong 把 music-lib 的歌曲转成项目模型；songmid 优先作为 ID，
+// 保证榜单歌曲能直接复用现有的播放地址解析链路。
+func fromLibSong(s musiclib.Song) music.Song {
+	extra := make(map[string]string, len(s.Extra))
+	for k, v := range s.Extra {
+		extra[k] = v
+	}
+	id := s.ID
+	if mid := extra["songmid"]; mid != "" {
+		id = mid
+	}
+	return music.Song{
+		ID:       id,
+		Source:   music.SourceQQ,
+		Title:    s.Name,
+		Artist:   s.Artist,
+		Album:    s.Album,
+		Duration: time.Duration(s.Duration) * time.Second,
+		CoverURL: s.Cover,
+		IsVIP:    s.IsVIP,
+		Extra:    extra,
+	}
+}
+
 // IsLoggedIn 通过 Cookie 里是否存在音乐 key 判断登录态。
 func (p *Provider) IsLoggedIn(ctx context.Context) (bool, error) {
 	cookie := p.store.Get("qq")

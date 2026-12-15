@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +64,18 @@ type Model struct {
 	searchCursor  int             // 结果列表光标
 	searchQuery   string          // 当前结果对应的关键词
 	searchErr     string          // 搜索错误信息
+
+	// —— 榜单（两级浮层：目录 + 歌曲）——
+	rankOpen         bool            // 榜单目录浮层
+	rankings         []music.Ranking // 榜单目录
+	rankCursor       int             // 目录光标
+	rankLoading      bool            // 目录请求在途
+	rankErr          string          // 目录错误
+	rankSongsOpen    bool            // 榜单歌曲浮层
+	rankSongs        []music.Song    // 当前榜单歌曲
+	rankSongCursor   int             // 歌曲光标
+	rankSongsLoading bool            // 歌曲请求在途
+	currentRanking   *music.Ranking  // 当前榜单
 
 	// —— 队列 ——
 	queue       []music.Song // 当前平台的播放队列
@@ -160,6 +173,19 @@ type lyricsMsg struct {
 	key    string
 	lyrics *music.Lyrics
 	err    error
+}
+
+// rankingsMsg 携带榜单目录的异步加载结果。
+type rankingsMsg struct {
+	rankings []music.Ranking
+	err      error
+}
+
+// rankingSongsMsg 携带某个榜单的歌曲列表，id 用于丢弃过期响应。
+type rankingSongsMsg struct {
+	id    string
+	songs []music.Song
+	err   error
 }
 
 // audioMsg 携带音频地址解析结果（key 用于丢弃过期的响应）。
@@ -316,7 +342,7 @@ func Run() error {
 		volume:           80,
 		status:           status,
 		debugLog:         logger,
-		queueStore:       config.NewQueueStore(paths.QueueFile),
+		queueStore:       config.NewQueueStore(paths.QueueAllFile),
 		lyricBook:        config.NewLyricBook(paths.LyricDir),
 		coverStore:       &config.BlobStore{Dir: paths.CoverDir},
 		waveStore:        &config.BlobStore{Dir: paths.WaveDir},
@@ -448,6 +474,35 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.tickCmd(), m.checkLoginCmd())
 		}
 		return m, m.tickCmd()
+
+	// 榜单目录加载完成。
+	case rankingsMsg:
+		m.rankLoading = false
+		if msg.err != nil {
+			m.rankErr = msg.err.Error()
+			m.status = "榜单加载失败: " + msg.err.Error()
+			return m, nil
+		}
+		m.rankings = msg.rankings
+		m.rankCursor = 0
+		m.rankErr = ""
+		m.status = fmt.Sprintf("已加载 %d 个榜单", len(m.rankings))
+		return m, nil
+
+	// 榜单歌曲加载完成；切了榜单的旧响应直接丢弃。
+	case rankingSongsMsg:
+		m.rankSongsLoading = false
+		if m.currentRanking == nil || m.currentRanking.ID != msg.id {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.status = "榜单歌曲加载失败: " + msg.err.Error()
+			return m, nil
+		}
+		m.rankSongs = msg.songs
+		m.rankSongCursor = 0
+		m.status = fmt.Sprintf("%s · %d 首", m.currentRanking.Name, len(m.rankSongs))
+		return m, nil
 
 	// 歌曲搜索结果返回。
 	case searchMsg:
@@ -814,9 +869,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// —— 搜索结果弹窗：上下选歌，Enter 加入队列，a 全部加入 ——
+	// —— 搜索结果弹窗：上下选歌，+/Enter 加入，- 移除，增删后保持弹窗打开 ——
 	if m.searchOpen {
-		// —— 非输入态：播放控制、队列操作、平台与歌词入口 ——
 		switch key {
 		case "esc":
 			m.searchOpen = false
@@ -827,23 +881,123 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "down", "j":
 			m.moveSearch(1)
 			return m, nil
-		case "enter":
-			if len(m.searchResults) == 0 {
+		case "enter", "+", "=":
+			if len(m.searchResults) == 0 || m.searchCursor >= len(m.searchResults) {
 				return m, nil
 			}
 			song := m.searchResults[m.searchCursor]
+			if m.queueHasSong(song) {
+				m.status = "已在队列中: " + song.Title
+				return m, nil
+			}
 			m.queue = append(m.queue, song)
 			m.markQueueDirty()
-			m.status = fmt.Sprintf("已加入队列: %s", song.Title)
-			m.searchOpen = false
+			m.status = "已加入队列: " + song.Title
+			return m, nil
+		case "-", "_":
+			if len(m.searchResults) == 0 || m.searchCursor >= len(m.searchResults) {
+				return m, nil
+			}
+			song := m.searchResults[m.searchCursor]
+			m.removeQueueKey(song.Key())
+			m.status = "已从队列移除: " + song.Title
 			return m, nil
 		case "a":
-			m.queue = append(m.queue, m.searchResults...)
-			m.markQueueDirty()
-			m.status = fmt.Sprintf("已将 %d 首歌曲加入队列", len(m.searchResults))
-			m.searchOpen = false
+			added := 0
+			for _, song := range m.searchResults {
+				if m.queueHasSong(song) {
+					continue
+				}
+				m.queue = append(m.queue, song)
+				added++
+			}
+			if added > 0 {
+				m.markQueueDirty()
+			}
+			m.status = fmt.Sprintf("已加入 %d 首歌曲", added)
 			return m, nil
 		}
+	}
+
+	// —— 榜单歌曲浮层：上下选歌，+ 加入，- 移除，a 全部加入 ——
+	if m.rankSongsOpen {
+		switch key {
+		case "esc":
+			m.rankSongsOpen = false
+			m.rankSongs = nil
+			m.currentRanking = nil
+			return m, nil
+		case "up", "k":
+			m.moveRankSong(-1)
+			return m, nil
+		case "down", "j":
+			m.moveRankSong(1)
+			return m, nil
+		case "+", "=":
+			if len(m.rankSongs) == 0 || m.rankSongCursor >= len(m.rankSongs) {
+				return m, nil
+			}
+			song := m.rankSongs[m.rankSongCursor]
+			if m.queueHasSong(song) {
+				m.status = "已在队列中: " + song.Title
+				return m, nil
+			}
+			m.queue = append(m.queue, song)
+			m.markQueueDirty()
+			m.status = "已加入队列: " + song.Title
+			return m, nil
+		case "-", "_":
+			if len(m.rankSongs) == 0 || m.rankSongCursor >= len(m.rankSongs) {
+				return m, nil
+			}
+			song := m.rankSongs[m.rankSongCursor]
+			m.removeQueueKey(song.Key())
+			m.status = "已从队列移除: " + song.Title
+			return m, nil
+		case "a":
+			added := 0
+			for _, song := range m.rankSongs {
+				if m.queueHasSong(song) {
+					continue
+				}
+				m.queue = append(m.queue, song)
+				added++
+			}
+			if added > 0 {
+				m.markQueueDirty()
+			}
+			m.status = fmt.Sprintf("已加入 %d 首歌曲", added)
+			return m, nil
+		}
+		return m, nil
+	}
+
+	// —— 榜单目录浮层：上下选榜单，Enter 进入歌曲列表 ——
+	if m.rankOpen {
+		switch key {
+		case "esc":
+			m.rankOpen = false
+			return m, nil
+		case "up", "k":
+			m.moveRankCursor(-1)
+			return m, nil
+		case "down", "j":
+			m.moveRankCursor(1)
+			return m, nil
+		case "enter":
+			if len(m.rankings) == 0 || m.rankCursor >= len(m.rankings) {
+				return m, nil
+			}
+			ranking := m.rankings[m.rankCursor]
+			m.currentRanking = &ranking
+			m.rankSongsOpen = true
+			m.rankSongs = nil
+			m.rankSongsLoading = true
+			m.rankSongCursor = 0
+			m.status = "加载榜单: " + ranking.Name
+			return m, m.rankingSongsCmd(ranking.ID)
+		}
+		return m, nil
 	}
 
 	// —— 搜索框输入态：Enter 提交搜索，Esc/Tab 离开 ——
@@ -884,6 +1038,19 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "c", "C":
 		return m, m.openLyricSearch()
+	case "b", "B":
+		// 榜单是可选能力，本地音乐等平台不显示入口。
+		if _, ok := m.provider.(music.RankProvider); !ok {
+			m.status = "当前平台不支持榜单"
+			return m, nil
+		}
+		m.rankOpen = true
+		m.rankings = nil
+		m.rankCursor = 0
+		m.rankErr = ""
+		m.rankLoading = true
+		m.status = "正在加载榜单..."
+		return m, m.rankingsCmd()
 	case "l", "L":
 		m.openPlatformPicker()
 		return m, nil
@@ -1053,6 +1220,31 @@ func (m *Model) deleteQueueItem() {
 	m.status = fmt.Sprintf("已从队列移除: %s（剩余 %d 首）", removed.Title, len(m.queue))
 }
 
+// migrateLegacyQueues 把旧的分平台队列合并成一份统一队列。
+// 按 Key 去重；当前曲与音量取 QQ 旧队列的值（升级前 QQ 是默认平台）。
+func (m *Model) migrateLegacyQueues() config.QueueState {
+	var merged config.QueueState
+	seen := make(map[string]bool)
+	for _, src := range []music.Source{music.SourceQQ, music.SourceKuwo, music.SourceLocal} {
+		state := config.NewQueueStore(m.paths.QueueFileFor(string(src))).Load()
+		for _, song := range state.Songs {
+			if seen[song.Key()] {
+				continue
+			}
+			seen[song.Key()] = true
+			merged.Songs = append(merged.Songs, song)
+		}
+		if src == music.SourceQQ {
+			merged.Current = state.Current
+			merged.Cursor = state.Cursor
+		}
+		if state.Volume > 0 {
+			merged.Volume = state.Volume
+		}
+	}
+	return merged
+}
+
 // restoreQueue 启动时从该平台自己的队列文件恢复列表、光标与上次播放的曲目；
 // 恢复的曲目不会自动播放，必须再按空格才会重新解析地址。
 func (m *Model) restoreQueue() {
@@ -1060,6 +1252,14 @@ func (m *Model) restoreQueue() {
 		return
 	}
 	state := m.queueStore.Load()
+	// 首次使用统一队列时，把旧的分平台队列合并进来；
+	// 文件已存在但为空说明用户主动清空，此时不再迁移。
+	if !m.queueStore.Exists() {
+		state = m.migrateLegacyQueues()
+		if len(state.Songs) > 0 {
+			_ = m.queueStore.Save(state)
+		}
+	}
 	if len(state.Songs) == 0 {
 		return
 	}
@@ -1292,9 +1492,7 @@ func (m *Model) switchSource(src music.Source) error {
 
 	m.source = src
 	m.provider = target
-	m.queueStore = config.NewQueueStore(m.paths.QueueFileFor(string(src)))
-	m.queue = nil
-	m.queueCursor = 0
+	// 队列已是跨平台统一存档，切平台只换搜索/榜单来源，不动队列内容。
 	m.current = nil
 	m.currentLoaded = false
 	m.playing = false
@@ -1314,6 +1512,13 @@ func (m *Model) switchSource(src music.Source) error {
 	m.searchOpen = false
 	m.lyricSearchResults = nil
 	m.lyricSearchOpen = false
+	// 榜单数据属于上一个平台，切换后必须清掉，避免显示错的歌。
+	m.rankOpen = false
+	m.rankSongsOpen = false
+	m.rankings = nil
+	m.rankSongs = nil
+	m.currentRanking = nil
+	m.rankErr = ""
 
 	m.restoreQueue()
 	m.syncLocalLibrary()
@@ -1410,6 +1615,14 @@ func (m *Model) viewBody() string {
 	right := m.viewNowPlaying(lyricWidth, bodyHeight)
 	body := lipgloss.JoinHorizontal(lipgloss.Top, left, m.viewDivider(bodyHeight), right)
 
+	if m.rankOpen {
+		popup := m.viewRankPopup(minInt(lyricWidth-4, 72))
+		body = ui.PlaceOverlay(body, popup)
+	}
+	if m.rankSongsOpen {
+		popup := m.viewRankSongsPopup(minInt(lyricWidth-4, 72))
+		body = ui.PlaceOverlay(body, popup)
+	}
 	if m.searchOpen {
 		popup := m.viewSearchPopup(minInt(lyricWidth-4, 72))
 		body = ui.PlaceOverlay(body, popup)
@@ -1429,6 +1642,19 @@ func (m *Model) viewDivider(height int) string {
 		lines[i] = cell
 	}
 	return strings.Join(lines, "\n")
+}
+
+// sourceTag 在队列歌名前标注平台来源；统一队列里同一首歌可能来自任意平台。
+func sourceTag(src music.Source) string {
+	switch src {
+	case music.SourceQQ:
+		return "【QQ音乐】"
+	case music.SourceKuwo:
+		return "【酷我】"
+	case music.SourceLocal:
+		return "【本地】"
+	}
+	return ""
 }
 
 // viewQueue 渲染左侧队列面板，版面分三块：
@@ -1489,7 +1715,7 @@ func (m *Model) viewQueue(width, height int) string {
 		// —— 第一行：竖线 + 歌名（左） + 时长（右对齐） ——
 		dur := music.FormatDuration(song.Duration)
 		titleWidth := maxInt(4, contentWidth-8)
-		title := ui.Truncate(song.Title, titleWidth)
+		title := ui.Truncate(sourceTag(song.Source)+song.Title, titleWidth)
 		gap := maxInt(1, contentWidth-2-lipgloss.Width(title)-lipgloss.Width(dur))
 		row1 := markerStyle.Render(marker) + " " +
 			titleStyle.Render(title) + strings.Repeat(" ", gap) +
@@ -1797,7 +2023,11 @@ func (m *Model) viewSearchPopup(width int) string {
 		if i == m.searchCursor {
 			prefix = ui.QueueMarkerSelected.Render("▸ ")
 		}
-		line := fmt.Sprintf("%s%s  %s  %s", prefix,
+		queued := "  "
+		if m.queueHasSong(song) {
+			queued = ui.AccentStyle.Render("✓ ")
+		}
+		line := fmt.Sprintf("%s%s%s  %s  %s", prefix, queued,
 			ui.Truncate(song.Title, 28),
 			ui.MutedStyle.Render(ui.Truncate(song.ArtistLine(), 24)),
 			ui.MutedStyle.Render(music.FormatDuration(song.Duration)))
@@ -1805,7 +2035,7 @@ func (m *Model) viewSearchPopup(width int) string {
 		sb.WriteString("\n")
 	}
 	sb.WriteString("\n")
-	sb.WriteString(ui.MutedStyle.Render("↑/↓ 选择  Enter 加入队列  a 全部加入  Esc 关闭"))
+	sb.WriteString(ui.MutedStyle.Render("↑/↓ 选择  + 加入  - 移除  a 全部加入  Esc 关闭"))
 	return ui.OverlayStyle.Width(width).Render(sb.String())
 }
 
@@ -1868,6 +2098,14 @@ func (m *Model) footerControls() string {
 
 	// 按宽度从大到小准备候选：能放下最详细的那一档就优先用它。
 	pool := []string{wide, narrow, compact}
+	// 榜单是可选能力，只有 QQ / 酷我这类平台才显示入口。
+	if _, canRank := m.provider.(music.RankProvider); canRank {
+		pool = []string{
+			strings.Replace(wide, "  [C 歌词]", "  [B 榜单]  [C 歌词]", 1),
+			strings.Replace(narrow, "  [C 歌词]", "  [B 榜单]  [C 歌词]", 1),
+			strings.Replace(compact, "[C] [L]", "[B] [C] [L]", 1),
+		}
+	}
 	if m.source == music.SourceLocal {
 		pool = []string{
 			strings.Replace(wide, "  [C 歌词]", "  [R 重扫]  [C 歌词]", 1),
@@ -1999,6 +2237,93 @@ func (m *Model) viewScanProgress() string {
 	return ui.OverlayStyle.Render(sb.String())
 }
 
+// viewRankPopup 渲染榜单目录浮层。
+func (m *Model) viewRankPopup(width int) string {
+	var sb strings.Builder
+	sb.WriteString(ui.TitleStyle.Render("音乐榜单"))
+	sb.WriteString("\n\n")
+	switch {
+	case m.rankLoading:
+		sb.WriteString(ui.MutedStyle.Render("正在加载榜单..."))
+	case m.rankErr != "":
+		sb.WriteString(ui.ErrorStyle.Render(m.rankErr))
+	case len(m.rankings) == 0:
+		sb.WriteString(ui.MutedStyle.Render("暂无榜单"))
+	default:
+		const maxRows = 12
+		start := 0
+		if m.rankCursor >= maxRows {
+			start = m.rankCursor - maxRows + 1
+		}
+		end := minInt(len(m.rankings), start+maxRows)
+		for i := start; i < end; i++ {
+			r := m.rankings[i]
+			line := fmt.Sprintf("%2d. %s", i+1, ui.Truncate(r.Name, 28))
+			if r.TrackCount > 0 {
+				line += fmt.Sprintf("  (%d 首)", r.TrackCount)
+			}
+			if i == m.rankCursor {
+				sb.WriteString(ui.QueueMarkerSelected.Render("▸ ") + ui.QueueSelectedStyle.Render(line))
+			} else {
+				sb.WriteString("  " + ui.QueueTitleStyle.Render(line))
+			}
+			sb.WriteString("\n")
+		}
+	}
+	sb.WriteString("\n")
+	sb.WriteString(ui.MutedStyle.Render("↑/↓ 移动  Enter 查看歌曲  Esc 关闭"))
+	return ui.OverlayStyle.Width(width).Render(sb.String())
+}
+
+// viewRankSongsPopup 渲染当前榜单的歌曲列表。
+// 已在队列里的曲目打 ✓，避免重复添加。
+func (m *Model) viewRankSongsPopup(width int) string {
+	var sb strings.Builder
+	name := "榜单歌曲"
+	if m.currentRanking != nil {
+		name = m.currentRanking.Name
+	}
+	sb.WriteString(ui.TitleStyle.Render(ui.Truncate(name, 36)))
+	sb.WriteString("\n\n")
+	switch {
+	case m.rankSongsLoading:
+		sb.WriteString(ui.MutedStyle.Render("正在加载歌曲..."))
+	case len(m.rankSongs) == 0:
+		sb.WriteString(ui.MutedStyle.Render("暂无歌曲"))
+	default:
+		const maxRows = 14
+		start := 0
+		if m.rankSongCursor >= maxRows {
+			start = m.rankSongCursor - maxRows + 1
+		}
+		end := minInt(len(m.rankSongs), start+maxRows)
+		for i := start; i < end; i++ {
+			song := m.rankSongs[i]
+			// 名直接用榜单顺序：QQ 的 Extra["rank"] 是服务端指标
+			// （飙升榜会出现 157586 这种值），不是榜内名次。
+			rank := strconv.Itoa(i + 1)
+			mark := "  "
+			if m.queueHasSong(song) {
+				mark = "✓ "
+			}
+			line := fmt.Sprintf("%3s. %s  %s", rank,
+				ui.Truncate(song.Title, 24), ui.Truncate(song.Artist, 16))
+			if song.IsVIP {
+				line += " VIP"
+			}
+			if i == m.rankSongCursor {
+				sb.WriteString(ui.QueueMarkerSelected.Render(mark) + ui.QueueSelectedStyle.Render(line))
+			} else {
+				sb.WriteString(ui.MutedStyle.Render(mark) + ui.QueueTitleStyle.Render(line))
+			}
+			sb.WriteString("\n")
+		}
+	}
+	sb.WriteString("\n")
+	sb.WriteString(ui.MutedStyle.Render("↑/↓ 移动  + 加入  - 移除  a 全部加入  Esc 返回"))
+	return ui.OverlayStyle.Width(width).Render(sb.String())
+}
+
 // viewPlatformPicker 渲染平台选择弹窗，标注每个平台是已登录还是免登录。
 func (m *Model) viewPlatformPicker() string {
 	var sb strings.Builder
@@ -2087,7 +2412,8 @@ func (m *Model) viewHelp() string {
 		"d / Delete     从队列移除选中歌曲",
 		"Space          播放 / 暂停（恢复的歌曲首次播放会重新解析）",
 		"n / p          下一首 / 上一首",
-		"+ / -          音量",
+		"+ / -          音量（榜单浮层内为 加入 / 移除 队列）",
+		"b              音乐榜单（QQ 音乐 / 酷我音乐）：↑↓ 选择，Enter 进入歌曲，+/- 增删队列",
 		"s              随机播放",
 		"l              选择平台 / 登录（本地平台会要求选目录）",
 		"r              重新扫描本地音乐目录（当前平台为本地时，底栏也会显示）",
@@ -2212,12 +2538,26 @@ func (m *Model) persistLyric(lyrics *music.Lyrics, manual bool) {
 	}
 }
 
+// providerFor 按歌曲来源选 Provider。统一队列允许混排平台，
+// 播歌/歌词都必须用这首歌自己的平台解析，而不是当前选中的平台。
+func (m *Model) providerFor(song music.Song) music.Provider {
+	if song.Source == music.SourceLocal {
+		if lp := m.local(); lp != nil {
+			return lp
+		}
+	}
+	if p := m.providers[song.Source]; p != nil {
+		return p
+	}
+	return m.provider
+}
+
 // audioCmd 异步解析音频地址，结果通过 audioMsg 回到 Update。
 // 支持 StreamProvider 的平台会顺带报出实际音质档位（非会员会自然降级），
 // 其余平台退回 AudioURL，界面只显示歌名。
 func (m *Model) audioCmd(song music.Song) tea.Cmd {
 	key := song.Key()
-	provider := m.provider
+	provider := m.providerFor(song)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -2233,6 +2573,92 @@ func (m *Model) audioCmd(song music.Song) tea.Cmd {
 	}
 }
 
+// rankingsCmd 异步拉取榜单目录；只有实现了 RankProvider 的平台才会调用。
+func (m *Model) rankingsCmd() tea.Cmd {
+	rp, ok := m.provider.(music.RankProvider)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		lists, err := rp.Rankings(ctx)
+		return rankingsMsg{rankings: lists, err: err}
+	}
+}
+
+// rankingSongsCmd 异步拉取某个榜单的歌曲。
+func (m *Model) rankingSongsCmd(id string) tea.Cmd {
+	rp, ok := m.provider.(music.RankProvider)
+	if !ok {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		songs, err := rp.RankingSongs(ctx, id)
+		return rankingSongsMsg{id: id, songs: songs, err: err}
+	}
+}
+
+// moveRankCursor 在榜单目录里循环移动光标。
+func (m *Model) moveRankCursor(delta int) {
+	if len(m.rankings) == 0 {
+		return
+	}
+	m.rankCursor += delta
+	if m.rankCursor < 0 {
+		m.rankCursor = len(m.rankings) - 1
+	}
+	if m.rankCursor >= len(m.rankings) {
+		m.rankCursor = 0
+	}
+}
+
+// moveRankSong 在当前榜单歌曲里循环移动光标。
+func (m *Model) moveRankSong(delta int) {
+	if len(m.rankSongs) == 0 {
+		return
+	}
+	m.rankSongCursor += delta
+	if m.rankSongCursor < 0 {
+		m.rankSongCursor = len(m.rankSongs) - 1
+	}
+	if m.rankSongCursor >= len(m.rankSongs) {
+		m.rankSongCursor = 0
+	}
+}
+
+// queueHasSong 判断曲目是否已在队列里（按平台:ID 去重）。
+func (m *Model) queueHasSong(song music.Song) bool {
+	for _, queued := range m.queue {
+		if queued.Key() == song.Key() {
+			return true
+		}
+	}
+	return false
+}
+
+// removeQueueKey 从队列移除指定曲目；正在播放的会同时停掉。
+func (m *Model) removeQueueKey(key string) {
+	for i, song := range m.queue {
+		if song.Key() != key {
+			continue
+		}
+		m.queue = append(m.queue[:i], m.queue[i+1:]...)
+		if m.queueCursor >= len(m.queue) {
+			m.queueCursor = maxInt(0, len(m.queue)-1)
+		}
+		if m.current != nil && m.current.Key() == key && m.player != nil {
+			m.current = nil
+			m.currentLoaded = false
+			_ = m.player.Stop()
+		}
+		m.markQueueDirty()
+		return
+	}
+}
+
 // lyricsCmd 异步拉取歌词；如果启动时已经从缓存恢复，则不再请求网络。
 func (m *Model) lyricsCmd(song music.Song) tea.Cmd {
 	key := song.Key()
@@ -2240,10 +2666,11 @@ func (m *Model) lyricsCmd(song music.Song) tea.Cmd {
 		// 已经用本地缓存恢复过歌词，无需再请求。
 		return nil
 	}
+	provider := m.providerFor(song)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		lyrics, err := m.provider.Lyrics(ctx, song)
+		lyrics, err := provider.Lyrics(ctx, song)
 		return lyricsMsg{key: key, lyrics: lyrics, err: err}
 	}
 }

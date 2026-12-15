@@ -1,0 +1,21 @@
+{
+  "songs": [
+    {
+      "ID": "15179e3472a4a81c",
+      "Source": "local",
+      "Title": "小半",
+      "Artist": "陈粒",
+      "Album": "",
+      "Duration": 0,
+      "CoverURL": "",
+      "IsVIP": false,
+      "Extra": {
+        "format": "mp3",
+        "path": "/var/folders/k0/drb045q92ml8_8_nndrw_w5h0000gn/T/TestLocalPickerNavigatesAndScans517205030/002/album-a/陈粒 - 小半.mp3",
+        "rel": "album-a/陈粒 - 小半.mp3"
+      }
+    }
+  ],
+  "cursor": 0,
+  "volume": 70
+}
