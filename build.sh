@@ -102,6 +102,9 @@ build darwin  arm64 "${APP}-darwin-arm64"
 # macOS x86_64 (Intel)
 build darwin  amd64 "${APP}-darwin-x86_64"
 
+# ---------- macOS 产物去除 quarantine 属性 ----------
+env xattr -d com.apple.quarantine ${OUT_DIR}/${APP}-darwin-* 2>/dev/null || true
+
 # ---------- macOS Universal 合并 ----------
 UNIVERSAL="${APP}-darwin-universal"
 if command -v lipo >/dev/null 2>&1; then

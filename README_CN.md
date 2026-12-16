@@ -89,11 +89,42 @@ go build -o music-tui.exe . && .\music-tui.exe   # Windows
 | `c` | 搜索 / 切换歌词 |
 | `d` / `Delete` | 从队列移除 |
 | `s` | 随机播放 |
+| `b` | 查看在线榜单（需要先登录相应音乐平台） |
 | `l` | 选择音乐平台 / 登录 |
 | `r` | 重新扫描本地目录（仅本地平台） |
 | `?` | 帮助 |
 | `Ctrl+D` | 调试日志 |
 | `q` / `Ctrl+C` | 退出 |
+
+## AI 控制
+
+播放器通过本地控制通道接受 AI 工具调用。**只在 TUI 运行时可用**；未启动会返回结构化错误，不会偷偷改文件。
+
+```bash
+go build -o music-tui-ctl ./cmd/music-tui-ctl
+go build -o music-tui-mcp ./cmd/music-tui-mcp
+
+music-tui-ctl search --artist 陈粒           # 只返回候选，不动队列
+music-tui-ctl play --artist 陈粒 --limit 10  # 追加前 10 首并播新加入的第一首
+music-tui-ctl status
+music-tui-ctl control next                   # next/prev/pause/resume/clear/volume
+```
+
+搜索与播放按 **本地库优先、其次酷我** 的顺序查找，这些命令不会访问 QQ 音乐。两边结果按歌名+歌手去重（保留本地），并按歌手名过滤掉翻唱版本。
+
+所有命令返回 JSON，含 `ok` / `matched` / `queued` / `playing` 字段，方便 AI 确认实际匹配到了什么。
+
+MCP 客户端可直接以 stdio 方式运行 `music-tui-mcp`，工具名为 `music_status`、`music_search`、`music_play`、`music_control`。配置示例：
+
+```json
+{
+  "mcpServers": {
+    "music-tui": { "command": "/绝对路径/music-tui-mcp" }
+  }
+}
+```
+
+仓库里附带 WorkBuddy Skill：`skills/music-tui/`，把该目录复制到 `~/.workbuddy/skills/` 即可用自然语言点歌。
 
 ## 音质标识
 

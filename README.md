@@ -89,11 +89,42 @@ go build -o music-tui.exe . && .\music-tui.exe   # Windows
 | `c` | Search or switch lyrics |
 | `d` / `Delete` | Remove from the queue |
 | `s` | Shuffle |
+| `b` | Check the online music charts (login required) |
 | `l` | Choose a music source / log in |
 | `r` | Rescan the local directory (local source only) |
 | `?` | Help |
 | `Ctrl+D` | Debug log |
 | `q` / `Ctrl+C` | Quit |
+
+## Agent control
+
+The player can be driven by AI tools through a local control channel. It only works while the TUI is running; an offline player returns a structured error instead of silently changing files.
+
+```bash
+go build -o music-tui-ctl ./cmd/music-tui-ctl
+go build -o music-tui-mcp ./cmd/music-tui-mcp
+
+music-tui-ctl search --artist 陈粒           # candidates only, no queue change
+music-tui-ctl play --artist 陈粒 --limit 10  # append 10 tracks, play the first new one
+music-tui-ctl status
+music-tui-ctl control next                   # next/prev/pause/resume/clear/volume
+```
+
+Search and play look in the **local library first, then Kuwo**; QQ Music is not queried by these commands. Duplicate tracks are removed with local copies winning, and artist-name filtering keeps cover versions out.
+
+Every command returns JSON with `ok`, `matched`, `queued` and `playing` fields so an agent can confirm what actually matched.
+
+For MCP clients, run `music-tui-mcp` over stdio — tools: `music_status`, `music_search`, `music_play`, `music_control`. Example client config:
+
+```json
+{
+  "mcpServers": {
+    "music-tui": { "command": "/absolute/path/to/music-tui-mcp" }
+  }
+}
+```
+
+A WorkBuddy skill is included in `skills/music-tui/`. Copy that directory to `~/.workbuddy/skills/` to enable natural-language control.
 
 ## Quality badges
 

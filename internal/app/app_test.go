@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"music-tui/internal/config"
+	"music-tui/internal/control"
 	"music-tui/internal/cover"
 	"music-tui/internal/debug"
 	liblyric "music-tui/internal/lyric"
@@ -1489,5 +1490,60 @@ func TestMigrateLegacyQueues(t *testing.T) {
 	state := config.NewQueueStore(paths.QueueAllFile).Load()
 	if len(state.Songs) != 2 {
 		t.Fatalf("统一队列应有两首歌，实际 %d", len(state.Songs))
+	}
+}
+
+// fakeControlProvider 提供可控的搜索结果，用来验证 search/play 的差异。
+type fakeControlProvider struct {
+	fakeProvider
+	source music.Source
+	songs  []music.Song
+}
+
+func (f *fakeControlProvider) Source() music.Source { return f.source }
+
+func (f *fakeControlProvider) Search(context.Context, string, music.SearchType, int) ([]music.Song, error) {
+	return f.songs, nil
+}
+
+// TestControlSearchNeverEnqueues 防止回归：search 只能返回候选，
+// 绝不能把歌曲交给 Update 入队播放（曾因漏判 action 误加过队列）。
+func TestControlSearchNeverEnqueues(t *testing.T) {
+	m, _ := newQueueModel(t, "已有")
+	m.providers = map[music.Source]music.Provider{
+		music.SourceLocal: &fakeControlProvider{source: music.SourceLocal},
+		music.SourceKuwo: &fakeControlProvider{
+			source: music.SourceKuwo,
+			songs: []music.Song{
+				{ID: "s1", Source: music.SourceKuwo, Title: "小半", Artist: "陈粒"},
+				{ID: "s2", Source: music.SourceKuwo, Title: "虚拟", Artist: "陈粒"},
+			},
+		},
+	}
+
+	reply := make(chan control.Response, 1)
+	cmd := m.searchControlCmd(controlRequestMsg{
+		req:   control.Request{Action: control.ActionSearch, Artist: "陈粒", Limit: 1},
+		reply: reply,
+	})
+	done, ok := cmd().(controlDoneMsg)
+	if !ok {
+		t.Fatal("search 应返回 controlDoneMsg")
+	}
+	if len(done.playSongs) != 0 {
+		t.Fatalf("search 不能携带 playSongs，实际 %d 首", len(done.playSongs))
+	}
+	if len(done.resp.Matched) != 2 {
+		t.Fatalf("search 应返回全部候选，实际 %d", len(done.resp.Matched))
+	}
+
+	// play 才携带歌曲，且受 limit 限制。
+	cmd = m.searchControlCmd(controlRequestMsg{
+		req:   control.Request{Action: control.ActionPlay, Artist: "陈粒", Limit: 1},
+		reply: reply,
+	})
+	done, ok = cmd().(controlDoneMsg)
+	if !ok || len(done.playSongs) != 1 {
+		t.Fatalf("play 应只携带 limit 首，实际 %+v", done.playSongs)
 	}
 }

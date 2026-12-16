@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"music-tui/internal/config"
+	"music-tui/internal/control"
 	"music-tui/internal/cover"
 	"music-tui/internal/debug"
 	liblyric "music-tui/internal/lyric"
@@ -365,6 +366,15 @@ func Run() error {
 	prog := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	m.prog = prog
 
+	// 控制端点只做运行时控制；启动失败不影响 TUI 本身。
+	endpoint := control.Endpoint(paths.Dir)
+	if closer, err := m.startControl(endpoint, prog); err != nil {
+		logger.Logf("control endpoint disabled: %v", err)
+	} else {
+		defer closer.Close()
+		logger.Logf("control endpoint: %s", endpoint)
+	}
+
 	go func() {
 		for ev := range p.Events() {
 			prog.Send(mpvEventMsg{event: ev})
@@ -474,6 +484,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.tickCmd(), m.checkLoginCmd())
 		}
 		return m, m.tickCmd()
+
+	// 外部控制请求：搜索/播放走异步，状态与控制立即处理。
+	case controlRequestMsg:
+		if msg.req.Action == control.ActionSearch || msg.req.Action == control.ActionPlay {
+			return m, m.searchControlCmd(msg)
+		}
+		resp, cmd := m.handleImmediateControl(msg.req)
+		msg.reply <- resp
+		return m, cmd
+
+	// 异步控制处理完成：play 需要入队并切歌，然后写回执。
+	case controlDoneMsg:
+		var next tea.Cmd
+		if len(msg.playSongs) > 0 {
+			before := len(m.queue)
+			next = m.enqueueAndPlay(msg.playSongs)
+			msg.resp.Queued = len(m.queue) - before
+			if m.current != nil {
+				match := control.NewMatch(*m.current)
+				msg.resp.Playing = &match
+			}
+		}
+		msg.reply <- msg.resp
+		return m, next
 
 	// 榜单目录加载完成。
 	case rankingsMsg:
@@ -2476,6 +2510,37 @@ func (m *Model) submitSearchCmd() tea.Cmd {
 		songs, err := m.provider.Search(ctx, query, music.SearchSongs, 20)
 		return searchMsg{query: query, songs: songs, err: err}
 	}
+}
+
+// enqueueAndPlay 把曲目追加到队列末尾（原有歌曲一首不删），
+// 然后切到本次新加入的第一首播放。已经是队列里的曲目会被跳过。
+func (m *Model) enqueueAndPlay(songs []music.Song) tea.Cmd {
+	if len(songs) == 0 {
+		return nil
+	}
+	var firstNew *music.Song
+	for _, song := range songs {
+		if m.queueHasSong(song) {
+			continue
+		}
+		m.queue = append(m.queue, song)
+		if firstNew == nil {
+			copied := song
+			firstNew = &copied
+		}
+	}
+	if firstNew == nil {
+		return nil
+	}
+	m.markQueueDirty()
+	for i := range m.queue {
+		if m.queue[i].Key() != firstNew.Key() {
+			continue
+		}
+		m.queueCursor = i
+		return m.playSong(m.queue[i])
+	}
+	return nil
 }
 
 // playSong 开始播放一首歌：重置当前曲目相关状态，优先读取本地歌词缓存，
