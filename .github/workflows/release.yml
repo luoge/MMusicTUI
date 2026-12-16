@@ -1,0 +1,74 @@
+name: Release
+
+# 打 tag 时自动构建各平台产物并上传到 GitHub Release。
+# 手工触发时用 workflow_dispatch 指定版本号。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号，例如 v0.1.6"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & publish release
+    # macOS runner 自带 lipo（合并 Universal 二进制）和 zip（打包 agent-kit），
+    # 交叉编译其余平台产物不受影响。
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Building ${VERSION}"
+
+      # build.sh 会产出每个平台一个可执行文件（同时是播放器、CLI 与 MCP server），
+      # 外加一个 agent-kit 压缩包（SKILL.md、MCP 配置示例与接入说明）和校验和清单。
+      - name: Build all platforms
+        run: ./build.sh "${{ steps.ver.outputs.version }}" MMusicTUI
+
+      - name: List artifacts
+        run: ls -lh dist/*/
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          TAG="${VERSION}"
+          # tag 已存在时复用，否则创建
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes || \
+            gh release create "$TAG" --title "$TAG" --notes "Release ${TAG}"
+          fi
+          # 只上传本次构建的目录，别把 dist/ 下的旧版本一起传上去。
+          gh release upload "$TAG" "dist/${VERSION}"/* --clobber
+          echo "published ${TAG}"
+
+      - name: Verify uploaded assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ steps.ver.outputs.version }}" --json assets \
+            --jq '.assets[] | "\(.name)  \(.size) bytes"'

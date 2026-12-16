@@ -1,0 +1,20 @@
+{
+  "_comment": "把 url 改成你播放器实际监听的地址（界面右上角显示 MCP:<端口>，默认 http://127.0.0.1:7777/mcp），合并进你的 MCP 客户端配置即可。",
+  "mcpServers": {
+    "music-tui": {
+      "url": "http://127.0.0.1:7777/mcp"
+    }
+  },
+  "_stdio_备选": {
+    "_comment": "如果你的客户端只支持拉起子进程，用 music-tui mcp 起 stdio 版 MCP server，command 填 music-tui 的绝对路径（Windows 加 .exe）。",
+    "mcpServers": {
+      "music-tui": {
+        "command": "/absolute/path/to/music-tui",
+        "args": ["mcp"],
+        "env": {
+          "MUSIC_TUI_ENDPOINT": ""
+        }
+      }
+    }
+  }
+}

@@ -19,11 +19,13 @@ import (
 	"music-tui/internal/cover"
 	"music-tui/internal/debug"
 	liblyric "music-tui/internal/lyric"
+	"music-tui/internal/mcpserver"
 	"music-tui/internal/music"
 	musickuwo "music-tui/internal/music/kuwo"
 	locallib "music-tui/internal/music/local"
 	musicqq "music-tui/internal/music/qq"
 	"music-tui/internal/player"
+	usersettings "music-tui/internal/settings"
 	"music-tui/internal/ui"
 	"music-tui/internal/wave"
 
@@ -107,6 +109,7 @@ type Model struct {
 	volume       int                // 音量 0~100
 	shuffle      bool               // 随机播放开关
 	status       string             // 底栏那行状态提示
+	mcpURL       string             // 内置 MCP HTTP 端点地址，空表示未启用
 
 	// —— 封面 ——
 	coverArt     []string // 已渲染好的 ANSI 封面行（半块或 kitty 占位符）
@@ -298,6 +301,14 @@ func Run() error {
 		return err
 	}
 
+	// 读取用户可编辑的配置文件（系统级 → 用户级 → 环境变量）。
+	cfg, _, err := usersettings.Load()
+	if err != nil {
+		logger.Logf("config load failed, using defaults: %v", err)
+		cfg = usersettings.Defaults()
+	}
+	logger.Logf("config: mcp=%v port=%d host=%s", cfg.IsMCPEnabled(), cfg.MCPPort, cfg.MCPHost)
+
 	// 当前平台取上次退出时保存的选择；若该平台已不存在则回退到第一个注册的平台。
 	settings := config.LoadSettings(paths.SettingsFile)
 	active, ok := registry.Get(music.Source(settings.Source))
@@ -368,11 +379,32 @@ func Run() error {
 
 	// 控制端点只做运行时控制；启动失败不影响 TUI 本身。
 	endpoint := control.Endpoint(paths.Dir)
+	if cfg.ControlSocket != "" {
+		endpoint = cfg.ControlSocket
+	}
 	if closer, err := m.startControl(endpoint, prog); err != nil {
 		logger.Logf("control endpoint disabled: %v", err)
 	} else {
 		defer closer.Close()
 		logger.Logf("control endpoint: %s", endpoint)
+	}
+
+	// 内置 MCP HTTP server：AI 客户端填一个 URL 就能控制播放器，
+	// 不需要额外跑 mcp 进程。启动失败只提示，不影响 TUI。
+	if cfg.IsMCPEnabled() {
+		closer, err := m.startMCP(cfg, prog)
+		if err != nil {
+			logger.Logf("mcp endpoint disabled: %v", err)
+			m.status = "MCP 端点启动失败: " + err.Error()
+		} else {
+			defer closer.Close()
+			if hs, ok := closer.(*mcpserver.HTTPServer); ok {
+				url := mcpEndpointURL(hs.Addr())
+				m.mcpURL = url
+				logger.Logf("mcp endpoint: %s", url)
+				rememberMCPEndpoint(portFromAddr(hs.Addr()))
+			}
+		}
 	}
 
 	go func() {
@@ -1601,6 +1633,10 @@ func (m *Model) viewHeader() string {
 	rightText := runtime.GOOS + " · mpv"
 	if m.kittyEnabled {
 		rightText += " · IMG"
+	}
+	if m.mcpURL != "" {
+		// MCP 端点开着时提示端口，用户在 AI 客户端里要填这个地址。
+		rightText += " · MCP:" + mcpPortText(m.mcpURL)
 	}
 	right := ui.MutedStyle.Render(rightText)
 	if m.kittyHint != "" {

@@ -100,31 +100,111 @@ go build -o music-tui.exe . && .\music-tui.exe   # Windows
 
 The player can be driven by AI tools through a local control channel. It only works while the TUI is running; an offline player returns a structured error instead of silently changing files.
 
-```bash
-go build -o music-tui-ctl ./cmd/music-tui-ctl
-go build -o music-tui-mcp ./cmd/music-tui-mcp
+### One executable, three roles
 
-music-tui-ctl search --artist 陈粒           # candidates only, no queue change
-music-tui-ctl play --artist 陈粒 --limit 10  # append 10 tracks, play the first new one
-music-tui-ctl status
-music-tui-ctl control next                   # next/prev/pause/resume/clear/volume
+The player binary is the whole entry point — nothing else to install:
+
+```bash
+music-tui              # start the player UI
+music-tui ctl status   # command-line control of the running player
+music-tui mcp          # run the MCP server over stdio
 ```
 
-Search and play look in the **local library first, then Kuwo**; QQ Music is not queried by these commands. Duplicate tracks are removed with local copies winning, and artist-name filtering keeps cover versions out.
+The player process also embeds an **MCP HTTP endpoint** (default `http://127.0.0.1:7777/mcp`), so an AI client only needs that URL — no second process to spawn.
 
-Every command returns JSON with `ok`, `matched`, `queued` and `playing` fields so an agent can confirm what actually matched.
+### Download from Releases
 
-For MCP clients, run `music-tui-mcp` over stdio — tools: `music_status`, `music_search`, `music_play`, `music_control`. Example client config:
+Each platform's release carries one executable plus a small integration kit:
+
+| File | Purpose |
+| --- | --- |
+| `MMusicTUI-<platform>` | the player — also the CLI (`ctl` subcommand) and the MCP server (`mcp` subcommand) |
+| `MMusicTUI-agent-kit.zip` | integration metadata: skill description, MCP client sample, setup notes (no binaries) |
+| `SHA256SUMS.txt` | checksums |
+
+Rename the download and put it on your `PATH`:
+
+```bash
+mv MMusicTUI-linux-x86_64 ~/.local/bin/music-tui
+```
+
+### Connect an AI client
+
+**Option 1 — MCP (recommended).** While the player runs, the top-right of the UI shows `MCP:<port>`; the endpoint defaults to `http://127.0.0.1:7777/mcp`. Add it to your MCP client config:
 
 ```json
 {
   "mcpServers": {
-    "music-tui": { "command": "/absolute/path/to/music-tui-mcp" }
+    "music-tui": { "url": "http://127.0.0.1:7777/mcp" }
   }
 }
 ```
 
-A WorkBuddy skill is included in `skills/music-tui/`. Copy that directory to `~/.workbuddy/skills/` to enable natural-language control.
+Tools: `music_status`, `music_search`, `music_play`, `music_control`.
+
+**Option 2 — command line.**
+
+```bash
+music-tui ctl search --artist 陈粒           # candidates only, no queue change
+music-tui ctl play --artist 陈粒 --limit 10  # append 10 tracks, play the first new one
+music-tui ctl play --title 吻别 --artist 张学友  # queue only that one track
+music-tui ctl status
+music-tui ctl control next                   # next/prev/pause/resume/clear/volume
+```
+
+**Option 3 — skill description.** Unzip `MMusicTUI-agent-kit.zip` and copy `music-tui-skill/` into `~/.workbuddy/skills/` (or your AI client's skills directory) to enable natural-language control.
+
+> Only the MCP **server** side is a download. The client side is your AI client itself — nothing extra to install there.
+
+### Configuration file
+
+Every option lives in one INI-style file (the parser is hand-written, no third-party dependency):
+
+| Platform | User-level (wins) | System-wide |
+| --- | --- | --- |
+| macOS / Linux | `~/.config/mmusic.conf` | `/etc/mmusic.conf` |
+| Windows | `%AppData%\MMusicTUI\config.ini` | `%ProgramData%\MMusicTUI\config.ini` |
+
+```ini
+[mcp]
+enabled = true      # start the built-in MCP HTTP endpoint
+port = 7777         # listening port, 0 = pick a free one
+host = 127.0.0.1    # listening address
+
+[mpv]
+path =              # mpv executable path, empty = look it up in PATH
+
+[audio]
+output =            # value passed to mpv as --ao, empty = system default
+
+[control]
+socket =            # control channel address, empty = default location
+```
+
+Load order: system-wide → user-level → environment variables. Environment variable names: `MUSIC_TUI_MCP`, `MUSIC_TUI_MCP_PORT`, `MUSIC_TUI_MCP_HOST`, `MUSIC_TUI_MPV`, `MUSIC_TUI_AO`, `MUSIC_TUI_ENDPOINT`.
+
+The file is optional — missing it just means defaults are used. The player writes a commented template to the user-level path on first run.
+
+### Build from source
+
+```bash
+go build -o music-tui .
+
+./music-tui ctl search --artist 陈粒
+```
+
+Search and play look in the **local library first, then Kuwo**; QQ Music is not queried by these commands. Duplicate tracks are removed with local copies winning, and artist-name filtering keeps cover versions out.
+
+With `--title`, only that one track is queued: an exact title match wins, otherwise a `title + version suffix` prefix match is used (so `吻别` matches `吻别 (Live)`) — a pile of same-named versions never lands in the queue at once.
+
+Every command returns JSON with `ok`, `matched`, `queued` and `playing` fields so an agent can confirm what actually matched.
+
+The repo also ships thin wrapper entry points so `go install` can give you a short command name:
+
+```bash
+go install music-tui/cmd/music-tui-ctl   # equivalent to `music-tui ctl`
+go install music-tui/cmd/music-tui-mcp   # equivalent to `music-tui mcp`
+```
 
 ## Quality badges
 

@@ -5,27 +5,57 @@ description: 控制本地终端音乐播放器 music-tui。当用户要求播放
 
 # Music TUI 控制
 
-通过命令行工具 `music-tui-ctl` 控制运行中的 music-tui 播放器。所有命令返回结构化 JSON，**不要**假设命令一定成功。
+控制运行中的 music-tui 播放器。**同一套能力有两种接入方式**，优先用 MCP，其次用命令行。所有返回都是结构化 JSON，**不要**假设调用一定成功。
 
 ## 前置条件
 
 - 播放器必须**正在运行**（TUI 开着）。未启动时会返回 `ok:false` 和「播放器未启动」错误，此时告诉用户先打开播放器，不要尝试离线改文件。
-- 本 Skill 目录下的 `music-tui-ctl` 已预编译，直接用它的绝对路径调用即可：
 
-  ```bash
-  ~/.workbuddy/skills/music-tui/music-tui-ctl status
-  ```
+## 方式一：MCP（优先）
 
-  如果该文件不存在，在项目目录执行 `go build -o ~/.workbuddy/skills/music-tui/music-tui-ctl ./cmd/music-tui-ctl` 重新构建。
+播放器进程内自带一个 MCP HTTP 端点，默认 `http://127.0.0.1:7777/mcp`。
+AI 客户端（Claude Desktop / Claude Code / WorkBuddy 等）把它配成 MCP server 即可，工具名：
 
-## 命令
+| 工具 | 作用 |
+| --- | --- |
+| `music_status` | 当前播放、队列数量、音量、进度 |
+| `music_search` | 只搜索候选，不入队不播放 |
+| `music_play` | 搜索 → 加入队列 → 播放新加入的第一首 |
+| `music_control` | `next` / `prev` / `pause` / `resume` / `clear` / `volume` |
+
+参数：`music_search` / `music_play` 支持 `artist`、`title`、`query`、`source`（`auto`/`local`/`kuwo`）、`limit`（默认 10）。
+
+端点地址会随配置文件里的 `mcp.port` / `mcp.host` 变化；播放器界面右上角显示 `MCP:<端口>`，
+启动日志里也会打印完整 URL。配置文件位置：
+
+- macOS / Linux：`~/.config/mmusic.conf`（系统级：`/etc/mmusic.conf`）
+- Windows：`%AppData%\MMusicTUI\config.ini`（系统级：`%ProgramData%\MMusicTUI\config.ini`）
+
+**如果当前环境已配置该 MCP server，直接调用工具，不要绕道 shell。**
+
+## 方式二：命令行
+
+没有 MCP 时用可执行文件的 `ctl` 子命令。定位顺序：
+
+1. PATH 上的 `music-tui`（发布包里把 `MMusicTUI-<平台>` 改名成 `music-tui` 放进 PATH 即可）；
+2. 本 Skill 目录下的 `music-tui`；
+3. 都没有时用 `MUSIC_TUI_BIN` 环境变量指定绝对路径。
+
+统一用下面这个写法，三种情况都能覆盖：
+
+```bash
+"${MUSIC_TUI_BIN:-music-tui}" ctl status
+```
+
+> 历史上还有独立的 `music-tui-ctl` 可执行文件，它现在只是 `music-tui ctl` 的别名，
+> 仍然能用，但优先用上面这个。
 
 ### 搜索：只看候选，不播放
 
 ```bash
-music-tui-ctl search --artist 陈粒
-music-tui-ctl search --title 小半 --artist 陈粒
-music-tui-ctl search "张学友"
+music-tui ctl search --artist 陈粒
+music-tui ctl search --title 小半 --artist 陈粒
+music-tui ctl search "张学友"
 ```
 
 返回 `matched` 列表（含 `title` / `artist` / `source` / `key`）。`source` 为 `local`（本地库）或 `kuwo`（酷我）。**搜索不会改变队列，也不会开始播放。**
@@ -35,9 +65,9 @@ music-tui-ctl search "张学友"
 ### 播放：搜索 + 加入队列 + 播放
 
 ```bash
-music-tui-ctl play --artist 陈粒            # 只给歌手：加入前 10 首，播第一首
-music-tui-ctl play --title 小半 --artist 陈粒 # 给歌名：只加这一首并播放
-music-tui-ctl play --artist 陈粒 --limit 3   # 指定加入数量
+music-tui ctl play --artist 陈粒            # 只给歌手：加入前 10 首，播第一首
+music-tui ctl play --title 小半 --artist 陈粒 # 给歌名：只加这一首并播放
+music-tui ctl play --artist 陈粒 --limit 3   # 指定加入数量
 ```
 
 新歌**追加**到队列末尾，原有歌曲不删除；自动切到本次新加入的第一首。返回 `queued`（实际加入数）与 `playing`（切过去的那首）。
@@ -53,13 +83,13 @@ music-tui-ctl play --artist 陈粒 --limit 3   # 指定加入数量
 ### 状态与控制
 
 ```bash
-music-tui-ctl status
-music-tui-ctl control next
-music-tui-ctl control prev
-music-tui-ctl control pause
-music-tui-ctl control resume
-music-tui-ctl control clear          # 清空队列
-music-tui-ctl control volume 60
+music-tui ctl status
+music-tui ctl control next
+music-tui ctl control prev
+music-tui ctl control pause
+music-tui ctl control resume
+music-tui ctl control clear          # 清空队列
+music-tui ctl control volume 60
 ```
 
 ## 如何解读结果
@@ -72,14 +102,10 @@ music-tui-ctl control volume 60
 
 ## 决策规则
 
-1. 用户说「搜一下」「找找有没有」→ 用 `search`，**不要**直接播放。
-2. 用户说「放」「播放」「来一首」→ 用 `play`。
+1. 用户说「搜一下」「找找有没有」→ 用 `music_search` / `search`，**不要**直接播放。
+2. 用户说「放」「播放」「来一首」→ 用 `music_play` / `play`。
 3. 只说歌手名 → `play --artist <歌手>`，不要自己挑歌名。
 4. 说了具体歌名 → `play --title <歌名>`，歌手名不确定时再加 `--artist`。
 5. 用户明确要「只听本地的」→ 加 `--source local`。
 6. 播放器未启动时只提示用户打开，不要改用别的方式代播。
 7. 同名有多个版本时不要自己替用户选——先 `search` 看候选，确认后只 `play` 用户要的那首。
-
-## 其它接入方式
-
-同一套能力也暴露为 MCP server（`music-tui-mcp`，stdio 传输），工具名：`music_status`、`music_search`、`music_play`、`music_control`，参数与上面命令一致。如果当前环境已配置该 MCP server，优先用它，避免依赖 shell。

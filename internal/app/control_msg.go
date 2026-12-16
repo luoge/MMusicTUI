@@ -44,6 +44,20 @@ func (m *Model) startControl(endpoint string, prog *tea.Program) (io.Closer, err
 	return listener, nil
 }
 
+// dispatchToLoop 把一条控制请求交给 Bubble Tea 事件循环处理，并等待回执。
+// MCP HTTP 端点与本地控制 socket 共用这条路径，
+// 保证两种接入方式的行为完全一致（都走同一个 Update 分支）。
+func dispatchToLoop(prog *tea.Program, req control.Request) (control.Response, error) {
+	reply := make(chan control.Response, 1)
+	prog.Send(controlRequestMsg{req: req, reply: reply})
+	select {
+	case resp := <-reply:
+		return resp, nil
+	case <-time.After(18 * time.Second):
+		return control.ErrorResponse(req.Action, "控制请求超时"), nil
+	}
+}
+
 // serveControlConn 读取一条请求，交给事件循环，并把回执写回连接。
 func serveControlConn(conn net.Conn, prog *tea.Program) {
 	defer conn.Close()
