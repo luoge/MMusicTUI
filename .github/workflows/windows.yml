@@ -88,5 +88,9 @@ jobs:
       - name: Test named-pipe IPC
         run: go test ./internal/player -v -count=1 -timeout 120s
 
+      # CLI 测试同样走命名管道，用 -v 跑，被 skip 时也能看到原因。
+      - name: Test CLI over named pipe
+        run: go test ./internal/cli -v -count=1 -timeout 120s
+
       - name: Test
         run: go test ./... -count=1 -timeout 300s

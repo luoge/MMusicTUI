@@ -301,6 +301,12 @@ func Run() error {
 		return err
 	}
 
+	// 首次运行时在用户级路径放一份带注释的配置模板，
+	// 让用户一眼看到有哪些可配置项（已存在的文件不会被覆盖）。
+	if path, err := usersettings.WriteUserTemplate(); err == nil {
+		logger.Logf("config file: %s", path)
+	}
+
 	// 读取用户可编辑的配置文件（系统级 → 用户级 → 环境变量）。
 	cfg, _, err := usersettings.Load()
 	if err != nil {

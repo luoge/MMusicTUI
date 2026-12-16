@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -149,17 +150,33 @@ func TestLoadFileMissingReturnsEmpty(t *testing.T) {
 }
 
 func TestWriteUserTemplateDoesNotOverwrite(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "mmusic.conf")
-	if err := os.WriteFile(path, []byte("[mcp]\nport = 1234\n"), 0o600); err != nil {
+	redirectUserConfig(t)
+
+	path, err := WriteUserTemplate()
+	if err != nil {
+		t.Fatalf("WriteUserTemplate 失败: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("模板没写出来: %v", err)
+	}
+	if !strings.Contains(string(data), "[mcp]") {
+		t.Fatalf("模板内容不对: %q", data)
+	}
+
+	// 已存在的文件不会被覆盖。
+	custom := "[mcp]\nport = 1234\n"
+	if err := os.WriteFile(path, []byte(custom), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// 直接验证模板内容不覆盖已有文件的逻辑：读回原内容应不变。
-	data, err := os.ReadFile(path)
+	if _, err := WriteUserTemplate(); err != nil {
+		t.Fatalf("WriteUserTemplate 失败: %v", err)
+	}
+	data, err = os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(data) != "[mcp]\nport = 1234\n" {
+	if string(data) != custom {
 		t.Fatalf("已有文件不应被改动: %q", data)
 	}
 }

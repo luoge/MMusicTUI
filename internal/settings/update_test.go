@@ -119,8 +119,11 @@ func TestUpdateUserWritesWithRestrictivePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("配置文件权限 = %o，期望 600", perm)
+	// Windows 的权限模型不映射 Unix 位，chmod 0600 不会体现在 Mode().Perm()。
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("配置文件权限 = %o，期望 600", perm)
+		}
 	}
 }
 

@@ -97,8 +97,13 @@ func TestStartHTTPPortFallback(t *testing.T) {
 	if gotPort == portText {
 		t.Fatalf("仍然占用了被占用的端口 %s", portText)
 	}
-	if hs.Addr() != fmt.Sprintf("127.0.0.1:%d", busyPort+1) {
-		t.Fatalf("实际地址 = %q, 期望顺延到 %d", hs.Addr(), busyPort+1)
+	// 顺延到更大的端口即可，不强制恰好是 +1（相邻端口也可能正好被别人占着）。
+	gotPortNum, err := strconv.Atoi(gotPort)
+	if err != nil {
+		t.Fatalf("实际端口不是数字: %s", gotPort)
+	}
+	if gotPortNum <= busyPort {
+		t.Fatalf("实际端口 %d 没有顺延（被占用的是 %d）", gotPortNum, busyPort)
 	}
 }
 
@@ -131,11 +136,18 @@ func TestHTTPServerClose(t *testing.T) {
 	if err := hs.Close(); err != nil {
 		t.Fatalf("关闭失败: %v", err)
 	}
-	// 关闭后端口应该释放掉。
-	time.Sleep(100 * time.Millisecond)
-	l, err := net.Listen("tcp", hs.Addr())
-	if err != nil {
-		t.Fatalf("关闭后端口没释放: %v", err)
+	// 关闭后端口应该释放掉。Windows 上端口回收可能慢一点，重试几次。
+	var l net.Listener
+	var listenErr error
+	for i := 0; i < 10; i++ {
+		l, listenErr = net.Listen("tcp", hs.Addr())
+		if listenErr == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if listenErr != nil {
+		t.Fatalf("关闭后端口没释放: %v", listenErr)
 	}
 	_ = l.Close()
 }
