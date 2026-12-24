@@ -1986,11 +1986,11 @@ func (m *Model) lyricRows(rows, width int) []lyricRow {
 		case i < active:
 			textStyle, transStyle = ui.LyricSeenStyle, ui.LyricTranslationStyle
 		}
-		if i == active && len(flat) > 0 && flat[len(flat)-1].text != "" {
-			// 当前行上下各多留一个空行，让它成为整屏最突出的一块——
-			// 字符终端无法真正放大字号，这是最接近「加大」的做法。
-			flat = append(flat, lyricRow{text: ""})
-		}
+		// if i == active && len(flat) > 0 && flat[len(flat)-1].text != "" {
+		// 	// 当前行上下各多留一个空行，让它成为整屏最突出的一块——
+		// 	// 字符终端无法真正放大字号，这是最接近「加大」的做法。
+		// 	flat = append(flat, lyricRow{text: ""})
+		// }
 		if i == active {
 			activeIdx = len(flat)
 		}
@@ -1999,9 +1999,9 @@ func (m *Model) lyricRows(rows, width int) []lyricRow {
 			flat = append(flat, lyricRow{text: transStyle.Render(ui.Truncate(line.Translation, limit))})
 		}
 		flat = append(flat, lyricRow{text: ""})
-		if i == active {
-			flat = append(flat, lyricRow{text: ""})
-		}
+		// if i == active {
+		// 	flat = append(flat, lyricRow{text: ""})
+		// }
 	}
 	if activeIdx < 0 {
 		activeIdx = 0

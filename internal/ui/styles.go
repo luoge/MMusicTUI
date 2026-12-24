@@ -14,8 +14,9 @@ var (
 	ColorText     = lipgloss.Color("#E6E6E6")
 	ColorMuted    = lipgloss.Color("#8A8F98")
 	ColorOrange   = lipgloss.Color("#e0c8ba")
+	ColorSeen    = lipgloss.Color("#b0b1af")
 	ColorGreen    = lipgloss.Color("#c9daa7")
-	Purple        = lipgloss.Color("#d6c1e4")
+	Purple        = lipgloss.Color("#dbb0f8")
 	ColorError    = lipgloss.Color("#e4bbbb")
 )
 
@@ -63,7 +64,7 @@ var (
 	NowPlayingStyle = lipgloss.NewStyle().Padding(1, 2)
 
 	// 歌词三态：已唱（灰）、未唱（白）、播放头所在行（浅绿）。
-	LyricSeenStyle                = lipgloss.NewStyle().Foreground(ColorMuted)
+	LyricSeenStyle                = lipgloss.NewStyle().Foreground(ColorSeen)
 	LyricUpcomingStyle            = lipgloss.NewStyle().Foreground(Purple)
 	LyricActiveStyle              = lipgloss.NewStyle().Foreground(ColorGreen).Bold(true)
 	LyricTranslationStyle         = lipgloss.NewStyle().Foreground(ColorPanelAlt)
